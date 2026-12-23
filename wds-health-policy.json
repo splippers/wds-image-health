@@ -1,0 +1,42 @@
+{
+  "schema": "wds-image-health-policy/1",
+  "thresholds": {
+    "wimGrowthWarnPercent": 8,
+    "wimGrowthFailPercent": 15,
+    "imageGrowthWarnPercent": 10,
+    "imageGrowthFailPercent": 20,
+    "appIncreaseWarn": 1,
+    "appIncreaseFail": 3,
+    "driverIncreaseWarn": 2,
+    "driverIncreaseFail": 5,
+    "disabledServiceIncreaseWarn": 1,
+    "disabledServiceIncreaseFail": 3,
+    "tempDirectoryWarnBytes": 536870912,
+    "watchedDirectoryGrowthPercent": {
+      "Windows\\WinSxS": 15,
+      "Windows\\Installer": 30
+    }
+  },
+  "expectedImageStates": [
+    "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"
+  ],
+  "protectedServices": [
+    "WinDefend",
+    "MpsSvc",
+    "BFE",
+    "EventLog",
+    "CryptSvc",
+    "TrustedInstaller",
+    "wuauserv",
+    "RpcSs",
+    "DcomLaunch"
+  ],
+  "protectedFeatures": [
+    "BitLocker",
+    "Windows-Defender"
+  ],
+  "ignoredProvisionedApps": [],
+  "protectedKeyComponents": [
+    "windows_defender_engine"
+  ]
+}

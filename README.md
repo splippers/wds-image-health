@@ -1,0 +1,378 @@
+# WDS Image Health
+
+Read-only health capture, release gating, comparison and trend reporting for WDS Windows 11
+images (`install.wim`).
+
+The workflow is:
+
+1. Capture a **baseline** once with `New-WdsImageBaseline.ps1`.
+2. For each new release, run `Test-WdsImageRelease.ps1` against the same health store. It captures a
+   snapshot and compares it with both `baseline.json` and the previous release.
+3. Periodically run `Get-WdsImageHealthTrend.ps1` to produce a chronological trend across all stored
+   snapshots.
+4. After a planned platform change, re-baseline with `-Force`. The old baseline is archived.
+
+The source WIM is never modified: it is mounted with `Mount-WindowsImage -ReadOnly` and always
+dismounted with `-Discard`. Offline `SOFTWARE` and `SYSTEM` registry hives are copied to a temporary
+directory before being loaded, and temporary files are cleaned up afterwards.
+
+## Prerequisites
+
+- **Windows** with the **DISM PowerShell module** (`Import-Module Dism`), such as Windows 10/11 or
+  Windows Server with the Windows ADK/DISM tools available.
+- An **elevated (Administrator) PowerShell** session. Mounting a WIM and loading offline registry
+  hives require administrator rights.
+- **Windows PowerShell 5.1+** or **PowerShell 7+**.
+- Enough free space for the read-only mount scratch directory, plus space for the health store
+  (snapshots contain inventory JSON; WIM files are not copied into the store).
+- For WIM capture, a **WIM** file (not an ESD). Use `Get-WindowsImage -ImagePath <wim>` to list image
+  indexes and names; pass the desired index with `-ImageIndex` or the exact name with `-ImageName`.
+
+Capture itself requires Windows. Reading, comparing and trending previously saved snapshot JSON can
+run on any platform supported by PowerShell (including Linux with `pwsh`).
+
+## Quick start
+
+Run from the `wds-image-health` directory (or use full paths), in an elevated PowerShell window:
+
+```powershell
+# 1. Capture the baseline once. -Deep adds DISM ScanHealth and is recommended.
+.\New-WdsImageBaseline.ps1 `
+    -WimPath D:\Images\Win11-24H2-Baseline.wim `
+    -ImageIndex 1 `
+    -Label '2026.11-baseline' `
+    -StorePath D:\WDS\ImageHealth `
+    -Deep
+
+# 2. Gate each release against baseline + previous release.
+.\Test-WdsImageRelease.ps1 `
+    -WimPath D:\Images\Win11-24H2-2026.12.wim `
+    -ImageIndex 1 `
+    -Label '2026.12' `
+    -StorePath D:\WDS\ImageHealth `
+    -Deep
+
+# 3. Build the chronological trend report (run before any re-baseline).
+.\Get-WdsImageHealthTrend.ps1 -StorePath D:\WDS\ImageHealth
+```
+
+Strict CI gating (warnings fail too):
+
+```powershell
+.\Test-WdsImageRelease.ps1 `
+    -WimPath D:\Images\Win11-24H2-2026.12.wim `
+    -Label '2026.12' `
+    -StorePath D:\WDS\ImageHealth `
+    -Deep -FailOnWarning
+```
+
+Ad-hoc snapshot without comparing:
+
+```powershell
+.\Get-WdsImageHealthSnapshot.ps1 `
+    -WimPath D:\Images\Win11-24H2.wim `
+    -ImageIndex 1 `
+    -Label 'investigation' `
+    -OutputPath D:\Temp\Win11-investigation.json
+```
+
+Compare two saved snapshots (and optionally a previous release):
+
+```powershell
+.\Compare-WdsImageHealth.ps1 `
+    -Baseline D:\WDS\ImageHealth\baseline.json `
+    -Previous D:\WDS\ImageHealth\snapshots\2026-11.json `
+    -Current D:\WDS\ImageHealth\snapshots\2026-12.json `
+    -OutputDirectory D:\WDS\ImageHealth\reports `
+    -FailOnWarning
+```
+
+Re-baseline after a planned platform change:
+
+```powershell
+.\New-WdsImageBaseline.ps1 `
+    -WimPath D:\Images\Win11-24H2-2027.01-Baseline.wim `
+    -ImageIndex 1 `
+    -Label '2027.01-baseline' `
+    -StorePath D:\WDS\ImageHealth `
+    -Deep -Force
+```
+
+## Scripts and parameters
+
+| Script | Purpose |
+| --- | --- |
+| `New-WdsImageBaseline.ps1` | Capture a snapshot, store it as `baseline.json`, archive any old baseline when `-Force` is used. |
+| `Test-WdsImageRelease.ps1` | Capture a release snapshot, compare vs baseline and previous release, write reports, and return the gate exit code. |
+| `Get-WdsImageHealthSnapshot.ps1` | Capture a snapshot without comparing. Useful for ad-hoc inspection or later offline comparison. |
+| `Compare-WdsImageHealth.ps1` | Compare saved JSON snapshots and write Markdown/HTML/JSON reports. Can gate with the same exit codes. |
+| `Get-WdsImageHealthTrend.ps1` | Build and write a trend report across `baseline.json` and `snapshots\*.json`. |
+
+### Capture parameters
+
+Used by `New-WdsImageBaseline.ps1`, `Get-WdsImageHealthSnapshot.ps1` and `Test-WdsImageRelease.ps1`:
+
+| Parameter | Description |
+| --- | --- |
+| `-WimPath <path>` | WIM file to inspect. Required unless `-MountedPath` is used. Mounted read-only. |
+| `-ImageIndex <int>` | Image index in the WIM. Defaults to `1`. |
+| `-ImageName <name>` | Image name in the WIM; overrides `-ImageIndex` when supplied. |
+| `-MountedPath <path>` | Root of an already-mounted Windows image. WIM metadata and WIM hash are unavailable in this mode. The path must contain `Windows\System32`. |
+| `-Label <text>` | Human-readable label stored in the snapshot and used in file names/reports. |
+| `-StorePath <dir>` | Health store directory. Defaults to `.\WdsImageHealth`. |
+| `-Deep` | Also runs `dism /Cleanup-Image /ScanHealth` on the mounted image. Slower; recommended for gating. |
+| `-IncludeInboxDrivers` | Include Microsoft inbox drivers in the driver inventory. By default only third-party/injected drivers are inventoried. |
+| `-SkipHash` | Skip SHA256 hashing of the WIM file (faster, but loses byte-identical detection). |
+| `-SkipFootprintScan` | Skip directory size/file/directory counting. Snapshot checks will note the skipped scan. |
+| `-ScratchPath <dir>` | Empty local directory to use as the mount point. Defaults to a unique directory under `%TEMP%`. Must be empty. |
+| `-PolicyPath <file>` | Optional policy JSON override. Defaults to `wds-health-policy.json` next to the module. |
+
+Additional parameters:
+
+- `New-WdsImageBaseline.ps1`: `-Force` replaces an existing `baseline.json` after copying it to
+  `archive\`.
+- `Get-WdsImageHealthSnapshot.ps1`: `-OutputPath <file>` writes to an explicit file instead of
+  `snapshots\<stem>.json` under the store.
+- `Test-WdsImageRelease.ps1`: `-FailOnWarning` treats warnings as gate failures.
+- `Compare-WdsImageHealth.ps1`: `-Baseline <file>`, `-Current <file>`, optional `-Previous <file>`,
+  `-PolicyPath`, `-OutputDirectory`, `-NameBase`, `-FailOnWarning`. Default output directory is
+  `reports\` next to the current snapshot.
+- `Get-WdsImageHealthTrend.ps1`: `-StorePath`, optional `-OutputDirectory` (defaults to
+  `<StorePath>\reports`), `-PolicyPath`, `-NameBase` (defaults to `trend`).
+
+## What is captured
+
+Each snapshot is stored as JSON (`wds-image-health/1`) and includes:
+
+- **Source/WIM metadata**: WIM path/name, image index, image name/description, architecture, WIM
+  size, uncompressed image size, languages, WIM last-write time, SHA256 (unless skipped), read-only
+  mount flag and capture timings.
+- **OS identity**: product name, edition ID, display version, build, UBR, full build, BuildLabEx,
+  architecture, installation type and `ImageState`.
+- **Sysprep/readiness**: sysprep `GeneralizationState`/`CleanupState`/`ResealState` (SYSTEM hive
+  preferred, `ImageState` fallback), pending reboot markers (CBS `RebootPending`, `PackagesPending`,
+  Windows Update `RebootRequired`, `PendingFileRenameOperations`).
+- **Answer file metadata**: `unattend.xml` presence, relative path, byte count, SHA256, XML
+  validity, pass names, `RunSynchronousCommand` count, and booleans for AutoLogon, ProductKey and
+  ComputerName configuration. **Answer file contents and secret values are never stored.**
+- **SetupComplete metadata**: presence, path, bytes and SHA256 for
+  `Windows\Setup\Scripts\SetupComplete.cmd`/`.ps1`.
+- **Component store**: DISM `CheckHealth` result by default; `ScanHealth` result when `-Deep` is
+  used.
+- **Packages and updates**: all OS packages with state/release type, update count and KB/package
+  inventory, plus count by package state.
+- **Optional features and capabilities**: inventory with state and enabled/installed counts.
+- **Drivers**: third-party/injected drivers (identity, original file name, provider, class,
+  version, date, boot-critical flag, inbox flag). Use `-IncludeInboxDrivers` to include inbox
+  drivers.
+- **Provisioned AppX apps**: display name, package name, version, architecture, publisher ID.
+- **Offline services and drivers**: service name, start mode, type, delayed-auto flag, image path
+  and kind, read from the offline SYSTEM hive.
+- **Key component versions**: Windows kernel, Windows PowerShell, .NET Framework release/version,
+  installed .NET runtimes, Edge, WebView2 and Defender engine.
+- **Footprint**: bytes, files, directories and scan errors for `Windows`, `Windows\WinSxS`,
+  `Windows\Installer`, `Windows\SoftwareDistribution`, `Windows\Temp`, `Windows\Logs`,
+  `Windows\Panther`, `Program Files`, `Program Files (x86)`, `ProgramData` and `Users`.
+- **Collection status**: per-section collection errors (collectors that fail are recorded rather
+  than aborting the whole capture) and capture durations.
+- **Snapshot checks**: capture-time checks for component-store health, sysprep state, pending reboot
+  markers, unattend/SetupComplete, protected services, pending update states, `Windows\Temp` size
+  and collection errors. Snapshot summary is `healthy`, `warning` or `critical`.
+
+## Comparisons, findings and severity
+
+`Test-WdsImageRelease.ps1` and `Compare-WdsImageHealth.ps1` produce findings at three severities:
+
+- `fail` — blocking baseline regression or unhealthy image condition.
+- `warn` — something changed or is questionable and needs review.
+- `info` — expected/informational change (for example a newer UBR or added update).
+
+Summary result is `fail` if any `fail` finding exists, `warning` if any `warn`, otherwise `pass`.
+The gate is based on findings **vs baseline** (`-FailOnWarning` makes warnings blocking too).
+
+Comparison findings cover:
+
+- **Identity/OS**: architecture/edition/product changes, feature-build changes, UBR decrease,
+  display version change; self-comparison does not emit spurious findings.
+- **Readiness**: unexpected `ImageState`, pending reboot markers, invalid/removed/changed
+  `unattend.xml` (metadata/hash changes, answer file not stored), SetupComplete changes.
+- **Component store**: unrepairable/repairable corruption, unknown state, improvement, deep scan
+  changes.
+- **Updates/packages**: added/removed updates, removed-without-replacement, removed superseded
+  updates, pending/partial update states, package state churn.
+- **Features/capabilities**: enabled/disabled features, protected features disabled, capabilities
+  installed/removed, state changes.
+- **Drivers**: added/removed drivers, removed boot-critical drivers, version/provider changes;
+  thresholds for added drivers.
+- **Provisioned apps**: added/removed/version-changed apps; additions generate warnings/failures
+  depending on policy thresholds, with ignored apps listed separately.
+- **Services**: protected services removed or newly disabled (fail), protected start-mode changes,
+  non-protected services newly disabled (thresholded), added/removed services, re-enabled services
+  and start-mode/metadata changes.
+- **Key components**: protected components missing, removed, or version changes.
+- **Footprint**: WIM growth vs baseline (warn/fail thresholds), uncompressed image growth
+  (warn/fail), watched-directory growth (for example `Windows\WinSxS`,
+  `Windows\Installer`), and `Windows\Temp` over the policy limit.
+- **Collection errors**: snapshot collectors that failed are surfaced as warnings.
+
+A release comparison also includes a `previous_comparison` against the most recent prior release
+snapshot (by captured UTC, excluding the current snapshot id), with its own findings and summary.
+The previous-release section is context in the report; the gate uses the baseline comparison result.
+
+## Policy tuning
+
+`wds-health-policy.json` sits next to `WdsImageHealth.psm1` and is loaded automatically. Pass
+`-PolicyPath` to use another file. Policy files are **overlaid** on built-in defaults: thresholds
+and lists you omit keep their defaults (supplying `watchedDirectoryGrowthPercent` replaces the whole
+watched-directory map).
+
+Default policy:
+
+```json
+{
+  "schema": "wds-image-health-policy/1",
+  "thresholds": {
+    "wimGrowthWarnPercent": 8,
+    "wimGrowthFailPercent": 15,
+    "imageGrowthWarnPercent": 10,
+    "imageGrowthFailPercent": 20,
+    "appIncreaseWarn": 1,
+    "appIncreaseFail": 3,
+    "driverIncreaseWarn": 2,
+    "driverIncreaseFail": 5,
+    "disabledServiceIncreaseWarn": 1,
+    "disabledServiceIncreaseFail": 3,
+    "tempDirectoryWarnBytes": 536870912,
+    "watchedDirectoryGrowthPercent": {
+      "Windows\\WinSxS": 15,
+      "Windows\\Installer": 30
+    }
+  },
+  "expectedImageStates": ["IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"],
+  "protectedServices": [
+    "WinDefend", "MpsSvc", "BFE", "EventLog", "CryptSvc",
+    "TrustedInstaller", "wuauserv", "RpcSs", "DcomLaunch"
+  ],
+  "protectedFeatures": ["BitLocker", "Windows-Defender"],
+  "ignoredProvisionedApps": [],
+  "protectedKeyComponents": ["windows_defender_engine"]
+}
+```
+
+Validation rejects an unsupported `schema`, negative thresholds, and warn thresholds greater than
+their fail thresholds.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. For release/comparison scripts: no fail findings (warnings allowed unless `-FailOnWarning`). |
+| `2` | Gate failure: at least one `fail` finding, or any `warn` finding when `-FailOnWarning` is used. |
+| `1` | Runtime or capture error (missing baseline, WIM/DISM failure, invalid policy, dismount failure, etc.). |
+
+`New-WdsImageBaseline.ps1`, `Get-WdsImageHealthSnapshot.ps1` and `Get-WdsImageHealthTrend.ps1`
+return `0` on success and `1` on error.
+
+## Health store layout
+
+```text
+<StorePath>\
+    baseline.json                              Current baseline snapshot
+    snapshots\
+        20261201T100000Z__2026.12__pass0001.json
+        ...                                    Release/ad-hoc snapshots
+    reports\
+        release_<stem>.md/.html/.json          Reports written by Test-WdsImageRelease
+        trend.md/.html/.json                   Reports written by Get-WdsImageHealthTrend
+        compare_<stamp>_<current>__vs__<baseline>.md/.html/.json
+    archive\
+        baseline_<stamp>__<label>__<shortid>.json   Archived baselines after -Force re-baseline
+```
+
+- Snapshot file stems are `<captured-UTC>__<safe-label>__<short-snapshot-id>.json`.
+- `Test-WdsImageRelease.ps1` refuses to run if `baseline.json` does not exist.
+- `New-WdsImageBaseline.ps1` refuses to overwrite an existing baseline unless `-Force` is used.
+  With `-Force`, the old `baseline.json` is copied into `archive\` before the new baseline is
+  written.
+- Reports are self-contained: Markdown for humans/diffs, JSON for automation, and an HTML file with
+  embedded CSS and inline SVG charts (no scripts or external assets).
+- Trend reports read `baseline.json` and `snapshots\*.json`; `archive\` is not included. A baseline
+  row has status `baseline`; release rows are compared with the current baseline (or fall back to
+  their capture checks if the baseline is missing). Corrupt snapshot files are reported as load
+  warnings rather than aborting the trend.
+
+### Re-baseline and trend timing
+
+Run `Get-WdsImageHealthTrend.ps1` **before** re-baselining to capture the current epoch's timeline.
+When `-Force` re-baselines:
+- the old baseline moves to `archive\` and is no longer part of `baseline.json`;
+- existing release snapshots remain in `snapshots\` and will then be compared against the new
+  baseline in future trend reports, and may appear before the new baseline chronologically;
+- if you want to start a clean comparison epoch, move old release snapshots out of `snapshots\`
+  (or into a separate store/archive directory) after re-baselining.
+
+## WDS notes
+
+- Point the scripts at the WDS image file's `install.wim` (or a captured WIM from your build
+  pipeline), not at a live/other Windows drive. Use `Get-WindowsImage -ImagePath <wim>` to pick
+  the correct `-ImageIndex` or `-ImageName`; capturing the wrong index is reported as an
+  architecture/edition/product failure on comparison.
+- Only one image is mounted at a time per capture, read-only, with automatic dismount/discard in a
+  `finally` block. If a previous run left a mount behind, inspect with
+  `Get-WindowsImage -Mounted` and dismount with `Dismount-WindowsImage -Path <path> -Discard`.
+- The mount point (`-ScratchPath` or `%TEMP%\WDSImageHealthMount_*`) must be empty.
+- WIM files are inspected directly; **ESD files are not supported by the WIM mount path**. Export the
+  desired index to a WIM first, or use `-MountedPath` if you already have a mounted Windows image.
+- `unattend.xml` contents are never copied into snapshots or reports; only metadata and hashes are
+  stored. Treat snapshots/reports as internal build data anyway.
+- WDS can supply an answer file at deployment time; the tool reports an unattended image without an
+  embedded `unattend.xml` as informational, while changes to an embedded answer file are warnings.
+- Capture can take several minutes (WIM mount, optional SHA256 of the WIM, DISM package/feature/
+  driver/AppX queries, directory footprint scan). `-Deep` adds a full component-store scan and
+  takes longer.
+- If a collector fails (for example a DISM query errors while an offline hive is unreadable), the
+  snapshot still gets written, the error is recorded under `collection.errors`, and the snapshot
+  check `collection.errors` warns so the issue is visible.
+
+## Tests and local validation
+
+`tests\Invoke-WdsImageHealthTests.ps1` is an offline test suite with synthetic fixtures in
+`tests\fixtures\`: it checks script parsing, policy overlay/validation, comparison scenarios
+(pass/warn/fail/schema checks/custom policy), Markdown/HTML/JSON report generation and HTML escaping,
+trend reports and SVG charts, mocked baseline/release workflows including archive and exit gates,
+helper formatting/UTC normalization, and platform-neutral capture helpers (footprint stats,
+version directory selection, answer-file metadata, checks and key components).
+
+```powershell
+pwsh -NoProfile -File .\tests\Invoke-WdsImageHealthTests.ps1
+# or Windows PowerShell:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-WdsImageHealthTests.ps1
+```
+
+The suite can run on Linux/macOS with PowerShell 7 for offline comparison/report/trend tests. The
+actual WIM mount, DISM queries and offline registry hive loading require Windows with DISM and
+administrator rights and cannot be exercised by the offline suite.
+
+## Project layout
+
+```text
+wds-image-health\
+    WdsImageHealth.psm1          Module loader and exports
+    lib\
+        Common.ps1               Policy loading, helpers, metrics, snapshot serialization
+        Capture.ps1              WIM mount, offline inspection, checks, snapshot capture
+        Compare.ps1              Comparison engine (vs baseline and previous release)
+        Report.ps1               Comparison Markdown/HTML/JSON reports
+        Trend.ps1                Trend builder, SVG charts, trend reports
+        Workflow.ps1             Baseline/release storage workflows and gate helper
+    New-WdsImageBaseline.ps1
+    Get-WdsImageHealthSnapshot.ps1
+    Test-WdsImageRelease.ps1
+    Compare-WdsImageHealth.ps1
+    Get-WdsImageHealthTrend.ps1
+    wds-health-policy.json
+    tests\
+        Invoke-WdsImageHealthTests.ps1
+        fixtures\                Synthetic baseline/previous/pass/warn/fail snapshots
+    README.md
+```

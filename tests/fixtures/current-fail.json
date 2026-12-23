@@ -1,0 +1,472 @@
+{
+  "schema": "wds-image-health/1",
+  "snapshot_id": "WIH-20261220T100000Z-fail0001",
+  "label": "2026.12-fail",
+  "kind": "release",
+  "captured_utc": "2026-12-20T10:00:00Z",
+  "tool": {
+    "name": "WdsImageHealth",
+    "version": "1.0.0",
+    "powershell_version": "5.1.26100.1",
+    "host_name": "WDSBUILD01",
+    "user_name": "admin"
+  },
+  "source": {
+    "wim_path": "D:\\Images\\Win11-24H2-Baseline.wim",
+    "wim_file_name": "Win11-24H2-2026.12f.wim",
+    "image_index": 1,
+    "image_name": "Windows 11 Enterprise",
+    "image_description": "Windows 11 Enterprise 24H2 baseline",
+    "architecture": "x64",
+    "wim_size_bytes": 6000000000,
+    "wim_last_write_utc": "2026-10-31T18:00:00Z",
+    "wim_sha256": "609566f313b16c7a249e795ba3f812e013c209709bf333349d97fe62d1262132",
+    "wim_hash_skipped": false,
+    "image_size_bytes": 24400000000,
+    "languages": [
+      "en-US"
+    ],
+    "default_language": "en-US",
+    "mounted_from": "wim",
+    "mounted_path": "C:\\WDSMount\\baseline",
+    "mount_read_only": true,
+    "mount_seconds": 34.5
+  },
+  "windows": {
+    "product_name": "Windows 11 Enterprise",
+    "registry_product_name": "Windows 11 Enterprise",
+    "edition_id": "Enterprise",
+    "display_version": "24H2",
+    "build": "26100",
+    "ubr": 900,
+    "full_build": "26100.900",
+    "build_lab": "26100.1.amd64fre.ge_release.240331-1435",
+    "architecture": "x64",
+    "installation_type": "Client",
+    "system_root": "Windows",
+    "image_state": "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE",
+    "sysprep": {
+      "generalization_state": "7",
+      "cleanup_state": "2",
+      "reseal_state": "2"
+    },
+    "pending_reboot": {
+      "cbs_reboot_pending": true,
+      "cbs_packages_pending": false,
+      "windows_update_reboot": false,
+      "pending_file_rename": false,
+      "any": true
+    }
+  },
+  "readiness": {
+    "image_state": "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE",
+    "sysprep": {
+      "generalization_state": "7",
+      "cleanup_state": "2",
+      "reseal_state": "2"
+    },
+    "pending_reboot": {
+      "cbs_reboot_pending": true,
+      "cbs_packages_pending": false,
+      "windows_update_reboot": false,
+      "pending_file_rename": false,
+      "any": true
+    },
+    "unattend": {
+      "present": true,
+      "relative_path": "Windows\\Panther\\unattend.xml",
+      "bytes": 1200,
+      "sha256": "6123170a9d0ede0959beb2d47db2c2adaef5b3b8f951ff13c11499b65a4682d7",
+      "valid_xml": false,
+      "passes": [
+        "specialize",
+        "oobeSystem"
+      ],
+      "run_synchronous_commands": 2,
+      "autologon_configured": true,
+      "product_key_configured": false,
+      "computer_name_configured": true,
+      "error": "Invalid XML: unexpected end of file"
+    },
+    "setup_complete": {
+      "present": true,
+      "relative_path": "Windows\\Setup\\Scripts\\SetupComplete.cmd",
+      "bytes": 256,
+      "sha256": "6f4ea53d4faf2886cd66973ed723026e390da095c0c6e5b8d35ec8cd96c17183"
+    }
+  },
+  "component_store": {
+    "check_health": {
+      "mode": "checkhealth",
+      "status": "Healthy",
+      "exit_code": 0,
+      "detail": "No component store corruption detected."
+    },
+    "scan_health": {
+      "mode": "scanhealth",
+      "status": "Healthy",
+      "exit_code": 0,
+      "detail": "No component store corruption detected."
+    }
+  },
+  "packages": {
+    "total": 1,
+    "by_state": {
+      "Installed": 1
+    },
+    "items": [
+      {
+        "name": "Microsoft-Windows-Foundation-Package~31bf3856ad364e35~amd64~~10.0.26100.1",
+        "state": "Installed",
+        "release_type": "Foundation"
+      }
+    ]
+  },
+  "updates": {
+    "count": 0,
+    "items": []
+  },
+  "features": {
+    "enabled_count": 1,
+    "disabled_count": 2,
+    "items": [
+      {
+        "name": "Windows-Defender",
+        "state": "Enabled"
+      },
+      {
+        "name": "BitLocker",
+        "state": "Disabled"
+      },
+      {
+        "name": "Containers-DisposableClientVM",
+        "state": "Disabled"
+      }
+    ]
+  },
+  "capabilities": {
+    "installed_count": 0,
+    "not_present_count": 2,
+    "items": [
+      {
+        "name": "OpenSSH.Client~~~~0.0.1.0",
+        "state": "NotPresent"
+      },
+      {
+        "name": "Language.Basic~~~fr-FR~0.0.1.0",
+        "state": "NotPresent"
+      }
+    ]
+  },
+  "drivers": {
+    "inbox_included": false,
+    "total_count": 1,
+    "third_party_count": 1,
+    "boot_critical_count": 0,
+    "items": [
+      {
+        "driver": "oem2.inf",
+        "original_file_name": "C:\\Windows\\System32\\drivers\\netcard.sys",
+        "provider_name": "Contoso Network",
+        "class_name": "Net",
+        "version": "2.0.0.1",
+        "date": "2026-01-01T00:00:00Z",
+        "boot_critical": false,
+        "inbox": false
+      }
+    ]
+  },
+  "provisioned_apps": {
+    "count": 6,
+    "items": [
+      {
+        "display_name": "Microsoft.WindowsCalculator",
+        "package_name": "Microsoft.WindowsCalculator_11.0.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "11.0.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      },
+      {
+        "display_name": "Microsoft.WindowsClocks",
+        "package_name": "Microsoft.WindowsClocks_11.0.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "11.0.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      },
+      {
+        "display_name": "Microsoft.WindowsPhotos",
+        "package_name": "Microsoft.WindowsPhotos_11.0.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "11.0.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      },
+      {
+        "display_name": "Microsoft.WindowsTerminal",
+        "package_name": "Microsoft.WindowsTerminal_1.22.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "1.22.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      },
+      {
+        "display_name": "Microsoft.Paint",
+        "package_name": "Microsoft.Paint_11.0.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "11.0.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      },
+      {
+        "display_name": "Microsoft.Notepad",
+        "package_name": "Microsoft.Notepad_11.0.0.0_neutral_~_8wekyb3d8bbwe",
+        "version": "11.0.0.0",
+        "architecture": "neutral",
+        "publisher_id": "8wekyb3d8bbwe"
+      }
+    ]
+  },
+  "services": {
+    "control_set": "ControlSet001",
+    "total": 8,
+    "service_count": 5,
+    "driver_count": 3,
+    "disabled_count": 2,
+    "items": [
+      {
+        "name": "WinDefend",
+        "start": 4,
+        "start_mode": "Disabled",
+        "type": 16,
+        "kind": "service",
+        "delayed_auto_start": false,
+        "image_path": "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe"
+      },
+      {
+        "name": "MpsSvc",
+        "start": 2,
+        "start_mode": "Automatic",
+        "type": 32,
+        "kind": "service",
+        "delayed_auto_start": false,
+        "image_path": "C:\\Windows\\System32\\svchost.exe -k LocalServiceNoNetworkFirewall"
+      },
+      {
+        "name": "EventLog",
+        "start": 3,
+        "start_mode": "Manual",
+        "type": 32,
+        "kind": "service",
+        "delayed_auto_start": false,
+        "image_path": "C:\\Windows\\System32\\svchost.exe -k LocalServiceNetworkRestricted"
+      },
+      {
+        "name": "wuauserv",
+        "start": 3,
+        "start_mode": "Manual",
+        "type": 32,
+        "kind": "service",
+        "delayed_auto_start": false,
+        "image_path": "C:\\Windows\\System32\\svchost.exe -k netsvcs"
+      },
+      {
+        "name": "Spooler",
+        "start": 4,
+        "start_mode": "Disabled",
+        "type": 16,
+        "kind": "service",
+        "delayed_auto_start": false,
+        "image_path": "C:\\Windows\\System32\\spoolsv.exe"
+      },
+      {
+        "name": "stornvme",
+        "start": 0,
+        "start_mode": "Boot",
+        "type": 1,
+        "kind": "driver",
+        "delayed_auto_start": false,
+        "image_path": "\\SystemRoot\\System32\\drivers\\stornvme.sys"
+      },
+      {
+        "name": "disk",
+        "start": 0,
+        "start_mode": "Boot",
+        "type": 1,
+        "kind": "driver",
+        "delayed_auto_start": false,
+        "image_path": "\\SystemRoot\\System32\\drivers\\disk.sys"
+      },
+      {
+        "name": "netvsc",
+        "start": 3,
+        "start_mode": "Manual",
+        "type": 1,
+        "kind": "driver",
+        "delayed_auto_start": false,
+        "image_path": "\\SystemRoot\\System32\\drivers\\netvsc.sys"
+      }
+    ]
+  },
+  "key_components": {
+    "windows_kernel": "10.0.26100.1000",
+    "windows_powershell": "10.0.26100.1000",
+    "dotnet_framework_release": "533320",
+    "dotnet_framework_version": "4.8.9181.0",
+    "dotnet_runtimes": "Microsoft.NETCore.App 8.0.10",
+    "edge": "131.0.2903.70",
+    "webview2": "130.0.2849.68",
+    "windows_defender_engine": null
+  },
+  "footprint": {
+    "scanned": true,
+    "directories": {
+      "Windows": {
+        "present": true,
+        "bytes": 8500000000,
+        "files": 90000,
+        "directories": 12000,
+        "errors": 0
+      },
+      "Windows\\WinSxS": {
+        "present": true,
+        "bytes": 4800000000,
+        "files": 50000,
+        "directories": 8000,
+        "errors": 0
+      },
+      "Windows\\Installer": {
+        "present": true,
+        "bytes": 420000000,
+        "files": 120,
+        "directories": 30,
+        "errors": 0
+      },
+      "Windows\\SoftwareDistribution": {
+        "present": true,
+        "bytes": 50000000,
+        "files": 100,
+        "directories": 20,
+        "errors": 0
+      },
+      "Windows\\Temp": {
+        "present": true,
+        "bytes": 800000000,
+        "files": 30,
+        "directories": 5,
+        "errors": 0
+      },
+      "Windows\\Logs": {
+        "present": true,
+        "bytes": 100000000,
+        "files": 200,
+        "directories": 30,
+        "errors": 0
+      },
+      "Windows\\Panther": {
+        "present": true,
+        "bytes": 10000000,
+        "files": 15,
+        "directories": 4,
+        "errors": 0
+      },
+      "Program Files": {
+        "present": true,
+        "bytes": 2500000000,
+        "files": 30000,
+        "directories": 5000,
+        "errors": 0
+      },
+      "Program Files (x86)": {
+        "present": true,
+        "bytes": 1500000000,
+        "files": 20000,
+        "directories": 4000,
+        "errors": 0
+      },
+      "ProgramData": {
+        "present": true,
+        "bytes": 1000000000,
+        "files": 15000,
+        "directories": 3000,
+        "errors": 0
+      },
+      "Users": {
+        "present": true,
+        "bytes": 500000000,
+        "files": 5000,
+        "directories": 1000,
+        "errors": 0
+      }
+    }
+  },
+  "checks": [
+    {
+      "id": "component_store.check_health",
+      "category": "check",
+      "severity": "pass",
+      "title": "Component store CheckHealth passed",
+      "detail": "No component store corruption detected."
+    },
+    {
+      "id": "component_store.scan_health",
+      "category": "check",
+      "severity": "pass",
+      "title": "Component store deep ScanHealth passed",
+      "detail": "No component store corruption detected."
+    },
+    {
+      "id": "readiness.sysprep",
+      "category": "check",
+      "severity": "pass",
+      "title": "Image is in an expected generalized state",
+      "detail": "ImageState = IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"
+    },
+    {
+      "id": "readiness.pending_reboot",
+      "category": "check",
+      "severity": "pass",
+      "title": "No pending reboot markers found",
+      "detail": ""
+    },
+    {
+      "id": "collection.errors",
+      "category": "check",
+      "severity": "pass",
+      "title": "All collectors completed",
+      "detail": ""
+    }
+  ],
+  "summary": {
+    "overall": "healthy",
+    "result": "pass",
+    "counts": {
+      "fail": 0,
+      "warn": 0,
+      "info": 0,
+      "pass": 5
+    },
+    "metrics": {
+      "wim_size_bytes": 6000000000,
+      "image_size_bytes": 24400000000,
+      "update_count": 0,
+      "package_count": 1,
+      "provisioned_app_count": 6,
+      "third_party_driver_count": 1,
+      "enabled_feature_count": 1,
+      "installed_capability_count": 0,
+      "service_count": 8,
+      "disabled_service_count": 2,
+      "winSxS_bytes": 4800000000,
+      "windows_bytes": 8500000000
+    }
+  },
+  "collection": {
+    "options": {
+      "deep": true,
+      "include_inbox_drivers": false,
+      "skip_hash": false,
+      "skip_footprint_scan": false,
+      "mount_path_supplied": false
+    },
+    "errors": [],
+    "duration_seconds": 120.5,
+    "inspection_seconds": 80.1
+  }
+}
