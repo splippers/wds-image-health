@@ -89,8 +89,8 @@ try {
     $module = Import-Module $modulePath -Force -PassThru
 
     Invoke-TestCase 'All scripts parse without syntax errors' {
-        $files = @(Get-ChildItem -LiteralPath $projectRoot -Recurse -File -Include '*.ps1', '*.psm1') |
-            Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' }
+        $files = @(Get-ChildItem -LiteralPath $projectRoot -Recurse -File |
+            Where-Object { $_.Extension -in @('.ps1', '.psm1') -and $_.FullName -notmatch '[\\/]\.git[\\/]' })
         Assert-True ($files.Count -ge 12) 'Expected project scripts and lib files to be present.'
         foreach ($file in $files) {
             $errors = $null
