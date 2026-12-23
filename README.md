@@ -39,6 +39,8 @@ run on any platform supported by PowerShell (including Linux with `pwsh`).
 
 ## Quick start
 
+For the live-VM `.cmd` shortcut workflow and one-time GitHub sync, see **[GUIDANCE.md](GUIDANCE.md)**.
+
 Run from the `wds-image-health` directory (or use full paths), in an elevated PowerShell window:
 
 ```powershell
@@ -464,4 +466,5 @@ wds-image-health\
         fixtures\                Synthetic baseline/previous/pass/warn/fail snapshots
     LICENSE
     README.md
+    GUIDANCE.md                 Live VM command guide and GitHub sync steps
 ```
