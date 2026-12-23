@@ -146,6 +146,39 @@ function Get-WdsPercentChange {
     return [math]::Round((([double]$Current - $ref) / $ref) * 100, 2)
 }
 
+function Get-WdsFootprintDirectoryBytes {
+    # Direct property access (not dotted-path) so names like 'Windows.old' work.
+    param([AllowNull()]$Snapshot, [Parameter(Mandatory = $true)][string]$Directory)
+    $directories = Get-WdsField $Snapshot 'footprint.directories'
+    if ($null -eq $directories) { return $null }
+    $entry = Get-WdsObjectProperty -Object $directories -Name $Directory
+    if ($null -eq $entry) { return $null }
+    return Get-WdsObjectProperty -Object $entry -Name 'bytes'
+}
+
+function Get-WdsCacheDirectoryBreaches {
+    # Absolute cache/setup-leftover limits: these matter even when the baseline
+    # had the same bloat, because every byte is cloned to every deployed machine.
+    param([AllowNull()]$Snapshot, [AllowNull()]$Policy)
+    $breaches = New-Object System.Collections.ArrayList
+    $checked = 0
+    if ($null -ne $Policy) {
+        $limits = $Policy.thresholds.cacheDirectoryWarnBytes
+        if ($null -ne $limits -and $limits -is [System.Collections.IDictionary]) {
+            foreach ($dirName in @($limits.Keys | Sort-Object)) {
+                $bytes = Get-WdsFootprintDirectoryBytes -Snapshot $Snapshot -Directory ([string]$dirName)
+                if ($null -eq $bytes) { continue }
+                $checked++
+                $limit = [double]$limits[$dirName]
+                if ([double]$bytes -gt $limit) {
+                    [void]$breaches.Add([ordered]@{ directory = [string]$dirName; bytes = [long]$bytes; limit_bytes = [long]$limit })
+                }
+            }
+        }
+    }
+    return [ordered]@{ checked = $checked; breaches = @($breaches) }
+}
+
 function Get-WdsDefaultPolicy {
     return [ordered]@{
         schema                   = 'wds-image-health-policy/1'
@@ -162,6 +195,22 @@ function Get-WdsDefaultPolicy {
             disabledServiceIncreaseWarn      = 1
             disabledServiceIncreaseFail      = 3
             tempDirectoryWarnBytes           = 536870912
+            componentStoreCacheWarnBytes     = 536870912
+            userProfileCountWarn             = 2
+            cacheDirectoryWarnBytes          = [ordered]@{
+                'Windows\SoftwareDistribution'                    = 1073741824
+                'Windows\SoftwareDistribution\Download'          = 268435456
+                'Windows\SoftwareDistribution\DeliveryOptimization' = 268435456
+                'Windows\Logs'                                    = 268435456
+                'Windows\Panther'                                 = 104857600
+                'Windows\Minidump'                                = 1048576
+                'Windows\servicing\LCU'                          = 268435456
+                'Windows.old'                                     = 1048576
+                'ProgramData\Microsoft\Windows Defender\Scans\History' = 52428800
+                'ProgramData\Microsoft\Windows Defender\Quarantine'    = 1048576
+                'ProgramData\Package Cache'                       = 1073741824
+                'Users'                                           = 2147483648
+            }
             watchedDirectoryGrowthPercent    = [ordered]@{
                 'Windows\WinSxS'     = 15
                 'Windows\Installer'  = 30
@@ -221,9 +270,19 @@ function Get-WdsImageHealthPolicy {
                 'appIncreaseWarn', 'appIncreaseFail',
                 'driverIncreaseWarn', 'driverIncreaseFail',
                 'disabledServiceIncreaseWarn', 'disabledServiceIncreaseFail',
-                'tempDirectoryWarnBytes')) {
+                'tempDirectoryWarnBytes', 'componentStoreCacheWarnBytes', 'userProfileCountWarn')) {
                 $value = Get-WdsObjectProperty -Object $rawThresholds -Name $name
                 if ($null -ne $value) { $policy.thresholds[$name] = [double]$value }
+            }
+            $cacheRaw = Get-WdsObjectProperty -Object $rawThresholds -Name 'cacheDirectoryWarnBytes'
+            if ($null -ne $cacheRaw) {
+                $cache = [ordered]@{}
+                if ($cacheRaw -is [System.Collections.IDictionary]) {
+                    foreach ($k in $cacheRaw.Keys) { $cache[[string]$k] = [double]$cacheRaw[$k] }
+                } else {
+                    foreach ($p in $cacheRaw.PSObject.Properties) { $cache[$p.Name] = [double]$p.Value }
+                }
+                $policy.thresholds.cacheDirectoryWarnBytes = $cache
             }
             $watchedRaw = Get-WdsObjectProperty -Object $rawThresholds -Name 'watchedDirectoryGrowthPercent'
             if ($null -ne $watchedRaw) {
@@ -268,6 +327,20 @@ function Get-WdsImageHealthPolicy {
     }
     if ([double]$policy.thresholds.tempDirectoryWarnBytes -lt 0) {
         throw 'Policy threshold tempDirectoryWarnBytes cannot be negative.'
+    }
+    if ([double]$policy.thresholds.componentStoreCacheWarnBytes -lt 0) {
+        throw 'Policy threshold componentStoreCacheWarnBytes cannot be negative.'
+    }
+    if ([double]$policy.thresholds.userProfileCountWarn -lt 0) {
+        throw 'Policy threshold userProfileCountWarn cannot be negative.'
+    }
+    $cacheLimits = $policy.thresholds.cacheDirectoryWarnBytes
+    if ($null -ne $cacheLimits -and $cacheLimits -is [System.Collections.IDictionary]) {
+        foreach ($dirName in @($cacheLimits.Keys)) {
+            if ([double]$cacheLimits[$dirName] -lt 0) {
+                throw "Policy threshold cacheDirectoryWarnBytes['$dirName'] cannot be negative."
+            }
+        }
     }
     $watched = $policy.thresholds.watchedDirectoryGrowthPercent
     if ($null -ne $watched -and $watched -is [System.Collections.IDictionary]) {

@@ -47,9 +47,12 @@ After that first sync, use `update.cmd` for all future updates:
 C:\Windows\AD\wds-image-health\update.cmd
 ```
 
-`update.cmd` resolves the latest commit on `main`, downloads that exact commit from GitHub, copies
-the code tree without touching the health store, runs the test suite, and writes the synced commit
-to `.synced-commit`. The code sync also updates this `GUIDANCE.md`.
+`update.cmd` resolves the latest commit on `main` (or, as `update.cmd release`, the commit behind
+the latest published GitHub release), downloads that exact commit from GitHub, runs the test suite
+against the downloaded tree **before** syncing — a failing download leaves the existing tree
+untouched — then copies the code tree without touching the health store and writes the synced
+commit to `.synced-commit`. The code sync also updates this `GUIDANCE.md`. Prefer
+`update.cmd release` once a first release is published, so the VM only receives tagged code.
 
 Verify the sync:
 
@@ -59,7 +62,7 @@ Select-String 'C:\Windows\AD\wds-image-health\WdsImageHealth.psm1' -Pattern 'Mod
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\AD\wds-image-health\tests\Invoke-WdsImageHealthTests.ps1
 ```
 
-Expected at version `1.2.0`: `14/14` tests passing. If `update.cmd` reports that upstream
+Expected at version `1.3.0`: `17/17` tests passing. If `update.cmd` reports that upstream
 `update.cmd` itself changed, it writes `update.cmd.new`; replace `update.cmd` after the command
 finishes. Start a new Command Prompt/PowerShell session after updating the code.
 
@@ -70,8 +73,8 @@ All wrappers use Windows PowerShell (`powershell.exe`), `-ExecutionPolicy Bypass
 
 | Command | What it runs | Behavior |
 | --- | --- | --- |
-| `update.cmd` | `tools\Update-WdsImageHealth.ps1` | Syncs the latest `main` commit from GitHub, runs the tests, records `.synced-commit`. Does not modify the health store. |
-| `baseline.cmd [label] [force]` | `New-WdsImageBaseline.ps1 -Online -Deep` | Captures the desired golden/prepared VM state and stores it as `<Store>\baseline.json`. `label` defaults to `baseline`. Add `force` to archive any existing baseline and replace it. |
+| `update.cmd [main\|release]` | `tools\Update-WdsImageHealth.ps1` | Syncs the latest `main` commit from GitHub (or the latest release with `release`), tests the download before syncing, records `.synced-commit`. Does not modify the health store. |
+| `baseline.cmd [label] [force] [allow-unhealthy]` | `New-WdsImageBaseline.ps1 -Online -Deep` | Captures the desired golden/prepared VM state and stores it as `<Store>\baseline.json`. `label` defaults to `baseline`. Add `force` to archive any existing baseline and replace it. A `CRITICAL` capture is refused (exit `2`, existing baseline untouched) unless `allow-unhealthy` is added. |
 | `check.cmd [label]` | `Test-WdsImageRelease.ps1 -Online -Deep -FailOnWarning` | Main pre-capture gate. Captures a live snapshot, compares it with `baseline.json` and the previous snapshot, writes Markdown/HTML/JSON reports, and exits non-zero on fail or warning. `label` defaults to `precapture`. |
 | `snapshot.cmd [label]` | `Get-WdsImageHealthSnapshot.ps1 -Online -Deep` | Captures a live snapshot only; no baseline comparison and no reports. Useful for ad-hoc inspection. `label` defaults to `snapshot`. |
 | `compare.cmd` | `tools\Compare-WdsLatestSnapshot.ps1` | No arguments: compares the newest snapshot (and the one before it) with the baseline and writes reports. With arguments: `compare.cmd <current.json> [previous.json]`. |
@@ -108,9 +111,13 @@ tree.
    ```bat
    baseline.cmd golden
    ```
-   Use a baseline that represents the **desired prepared state**, not a clean pre-prep VM. Confirm
-   the printed health is not `CRITICAL` before relying on it.
-3. **Before sysprep/image capture on each target VM**, run:
+   Use a baseline that represents the **desired prepared state**, not a clean pre-prep VM. A
+   `CRITICAL` capture is now refused automatically (exit `2`, nothing saved); only override with
+   `baseline.cmd golden force allow-unhealthy` if the critical finding is understood and
+   intentional.
+3. **Before sysprep/image capture on each target VM**, make sure Windows Update/WSUS offers
+   nothing newer (the tool proves servicing is settled, not that no update is offered), dump
+   the caches the check flags, then run:
    ```bat
    check.cmd vm01-precapture
    ```
@@ -136,7 +143,7 @@ golden reference.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Pass; `update.cmd`, `baseline.cmd`, `snapshot.cmd` and `trend.cmd` also use `0` on success. |
-| `2` | Gate failure from `check.cmd` or `compare.cmd`: fail-level finding, or warning when strict (`-FailOnWarning`). |
+| `2` | Gate failure from `check.cmd` or `compare.cmd`: fail-level finding, or warning when strict (`-FailOnWarning`). Also returned by `baseline.cmd` when a `CRITICAL` capture is refused. |
 | `1` | Runtime, configuration, permission, capture or network error. |
 
 `compare.cmd` is non-strict by default; it exits `2` for fail findings and `0` for warnings. Run the
@@ -157,6 +164,9 @@ start "" C:\WdsImageHealth\reports
   intend to replace it, run `baseline.cmd <label> force`; the old baseline is archived first.
 - **Pending reboot failure** — restart Windows, let updates/servicing finish, verify the pending
   reboot check clears, then re-baseline with `force`.
+- **"Baseline NOT SAVED - capture health is CRITICAL"** — the capture was refused and any existing
+  baseline was left untouched. Fix the VM first; use `baseline.cmd <label> force allow-unhealthy`
+  only when the critical finding is understood and intentional.
 - **Snapshot/check is slow** — `-Deep` runs DISM component-store `ScanHealth`, and footprint scanning
   walks Windows directories. For a faster non-gating look, you can call the PowerShell script
   directly with `-SkipFootprintScan` or omit `-Deep`.

@@ -75,7 +75,7 @@ function Assert-Throws {
 function Assert-File {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Expected file not found: $Path" }
-    if ((Get-Item -LiteralPath $Path).Length -le 0) { throw "Expected non-empty file: $Path" }
+    if ((Get-Item -LiteralPath $Path -Force).Length -le 0) { throw "Expected non-empty file: $Path" }
 }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -123,6 +123,24 @@ try {
         Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'baseline.cmd'))) '-Online' 'baseline.cmd should use online capture.'
         Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'check.cmd'))) '-FailOnWarning' 'check.cmd should use a strict gate.'
         Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'trend.cmd'))) 'WDS_HEALTH_STORE' 'trend.cmd should use the shared store.'
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'baseline.cmd'))) 'allow-unhealthy' 'baseline.cmd should expose the allow-unhealthy opt-in.'
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'update.cmd'))) '-Channel' 'update.cmd should pass the update channel through.'
+
+        $updater = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'tools/Update-WdsImageHealth.ps1'))
+        Assert-Match $updater "ValidateSet\('Main', 'Release'\)" 'Updater should offer Main and Release channels.'
+        Assert-Match $updater 'releases/latest' 'Updater Release channel should resolve the latest GitHub release.'
+        $preSyncTestAt = $updater.IndexOf('before syncing')
+        $robocopyAt = $updater.IndexOf('robocopy.exe')
+        Assert-True ($preSyncTestAt -ge 0 -and $robocopyAt -gt $preSyncTestAt) 'Updater must run the test suite against the downloaded tree before robocopy syncs it.'
+        Assert-Match $updater 'Nothing was synced' 'Updater should leave the existing tree untouched when pre-sync tests fail.'
+
+        $ciWorkflow = Join-Path $projectRoot '.github/workflows/tests.yml'
+        Assert-File $ciWorkflow
+        $ciText = [System.IO.File]::ReadAllText($ciWorkflow)
+        Assert-Match $ciText 'windows-latest' 'CI should run the suite on Windows.'
+        Assert-Match $ciText 'shell: powershell' 'CI should use in-box Windows PowerShell 5.1, as on the Windows 11 VM.'
+        Assert-File (Join-Path $projectRoot '.github/workflows/release.yml')
+        Assert-File (Join-Path $projectRoot '.gitattributes')
     }
 
     Invoke-TestCase 'Policy: default file loads and validates' {
@@ -135,6 +153,8 @@ try {
         Assert-True ($policy.protectedFeatures -contains 'BitLocker') 'Expected BitLocker to be protected by default.'
         Assert-True ($policy.protectedKeyComponents -contains 'windows_defender_engine') 'Expected Defender engine to be protected by default.'
         Assert-True ($policy.expectedOnlineImageStates -contains 'IMAGE_STATE_COMPLETE') 'Expected IMAGE_STATE_COMPLETE to be accepted for online captures.'
+        Assert-Equal 268435456 $policy.thresholds.cacheDirectoryWarnBytes['Windows\SoftwareDistribution\Download']
+        Assert-Equal 2 $policy.thresholds.userProfileCountWarn
     }
 
     Invoke-TestCase 'Policy: custom overlay, ignored apps, and validation errors' {
@@ -247,6 +267,28 @@ try {
         $bad = [pscustomobject]@{ schema = 'wrong/1'; snapshot_id = 'x' }
         Assert-Throws { Compare-WdsImageHealthSnapshot -BaselineSnapshot $baseline -CurrentSnapshot $bad } 'Unsupported snapshot schema'
         Assert-Throws { Compare-WdsImageHealthSnapshot -BaselineSnapshot $bad -CurrentSnapshot $baseline } 'Unsupported snapshot schema'
+    }
+
+    Invoke-TestCase 'Comparison: capture-mode mismatch is informational, not a gate failure' {
+        $baseline = Read-WdsImageHealthSnapshot -Path (Join-Path $fixtureDir 'baseline.json')
+        $curOnline = Read-WdsImageHealthSnapshot -Path (Join-Path $fixtureDir 'current-pass.json')
+        $curOnline.source.mounted_from = 'online'
+        $curOnline.windows.image_state = 'IMAGE_STATE_COMPLETE'
+
+        $pair = Compare-WdsImageHealthSnapshot -BaselineSnapshot $baseline -CurrentSnapshot $curOnline
+        Assert-Equal 'pass' $pair.summary.result
+        Assert-Equal 0 $pair.summary.counts.warn
+        $modeFindings = @($pair.findings | Where-Object { $_.id -eq 'identity.capture_mode_changed' })
+        Assert-Equal 1 $modeFindings.Count
+        Assert-Equal 'info' $modeFindings[0].severity
+        Assert-True ($pair.changes.capture_mode.changed -eq $true) 'Capture-mode change should be recorded in changes.'
+        Assert-Equal 'wim' $pair.changes.capture_mode.reference
+        Assert-Equal 'online' $pair.changes.capture_mode.current
+
+        $curWim = Read-WdsImageHealthSnapshot -Path (Join-Path $fixtureDir 'current-pass.json')
+        $sameMode = Compare-WdsImageHealthSnapshot -BaselineSnapshot $baseline -CurrentSnapshot $curWim
+        Assert-Equal 0 @($sameMode.findings | Where-Object { $_.id -eq 'identity.capture_mode_changed' }).Count
+        Assert-False $sameMode.changes.capture_mode.changed
     }
 
     Invoke-TestCase 'Comparison: custom policy overrides ignored apps and protected services' {
@@ -608,6 +650,125 @@ try {
         $releaseMd = Get-Content -LiteralPath $releaseResult.report.markdown_path -Raw
         Assert-Match $releaseMd '\| Capture mode \| online \| online \|' 'Expected online capture mode in comparison report.'
         Assert-Match $releaseMd '\| Computer \| TEST-VM01 \| TEST-VM01 \|' 'Expected computer name in comparison report.'
+    }
+
+    Invoke-TestCase 'Workflow: critical baseline is refused unless explicitly allowed (mocked capture)' {
+        $criticalStore = Join-Path $tempRoot 'critical-baseline-store'
+        & $module {
+            param($FixtureRoot)
+            $script:WdsTestFixtureRoot = $FixtureRoot
+            Set-Item -Path function:Get-WdsImageHealthSnapshot -Value {
+                param(
+                    [string]$WimPath,
+                    [int]$ImageIndex = 1,
+                    [string]$ImageName = $null,
+                    [string]$MountedPath = $null,
+                    [switch]$Online,
+                    [string]$Label = $null,
+                    [string]$Kind = 'snapshot',
+                    [switch]$Deep,
+                    [switch]$IncludeInboxDrivers,
+                    [switch]$SkipHash,
+                    [switch]$SkipFootprintScan,
+                    [string]$ScratchPath = $null,
+                    [string]$PolicyPath = $null
+                )
+                $snapshot = Read-WdsJsonFile -Path (Join-Path $script:WdsTestFixtureRoot 'baseline.json')
+                $snapshot.snapshot_id = 'WIH-20261223T120000Z-crit0001'
+                $snapshot.captured_utc = '2026-12-23T12:00:00Z'
+                $snapshot.kind = $Kind
+                if ($Label) { $snapshot.label = $Label }
+                $snapshot.summary.overall = 'critical'
+                $snapshot.summary.result = 'fail'
+                $snapshot.summary.counts.fail = 1
+                return $snapshot
+            }
+        } $fixtureDir
+
+        $refused = Invoke-WdsImageBaseline -WimPath 'critical.wim' -Label 'critical-baseline' -StorePath $criticalStore
+        Assert-False $refused.saved
+        Assert-Equal 2 $refused.exit_code
+        Assert-Equal 'critical' $refused.refused_reason
+        Assert-True ($null -eq $refused.baseline_path) 'Refused baseline should not report a baseline path.'
+        Assert-False (Test-Path -LiteralPath (Join-Path $criticalStore 'baseline.json')) 'Critical baseline must not be installed without the opt-in.'
+
+        $allowed = Invoke-WdsImageBaseline -WimPath 'critical.wim' -Label 'critical-baseline' -StorePath $criticalStore -AllowUnhealthyBaseline
+        Assert-True $allowed.saved
+        Assert-Equal 0 $allowed.exit_code
+        Assert-File $allowed.baseline_path
+        $installedBytes = Get-Content -LiteralPath $allowed.baseline_path -Raw
+
+        $refusedForce = Invoke-WdsImageBaseline -WimPath 'critical.wim' -Label 'critical-v2' -StorePath $criticalStore -Force
+        Assert-False $refusedForce.saved
+        Assert-Equal 2 $refusedForce.exit_code
+        Assert-Equal $installedBytes (Get-Content -LiteralPath $allowed.baseline_path -Raw)
+        Assert-False (Test-Path -LiteralPath (Join-Path $criticalStore 'archive')) 'Refused re-baseline must not archive the existing baseline.'
+
+        $allowedForce = Invoke-WdsImageBaseline -WimPath 'critical.wim' -Label 'critical-v2' -StorePath $criticalStore -Force -AllowUnhealthyBaseline
+        Assert-True $allowedForce.saved
+        Assert-True ($null -ne $allowedForce.archived_path) 'Allowed forced re-baseline should archive the old baseline.'
+        Assert-File $allowedForce.archived_path
+    }
+
+    Invoke-TestCase 'Capture readiness: caches, component-store analysis, profiles and WSUS identity' {
+        $analysisText = @'
+Deployment Image Servicing and Management tool
+Version: 10.0.26100.1
+
+Component Store (WinSxS) information:
+
+Windows Explorer Reported Size of Component Store : 14.20 GB
+Actual Size of Component Store : 13.10 GB
+    Shared with Windows : 7.00 GB
+    Backups and Disabled Features : 5.60 GB
+    Cache and Temporary Data : 0.50 GB
+Date of Last Cleanup : 2026-12-01 09:30:00
+Number of Reclaimable Packages : 7
+Component Store Cleanup Recommended : Yes
+
+The operation completed successfully.
+'@
+        $analysis = & $module { param($t) ConvertFrom-WdsComponentStoreAnalysis -Text $t } $analysisText
+        Assert-Equal 7 $analysis.reclaimable_packages
+        Assert-True ($analysis.cleanup_recommended -eq $true) 'Expected cleanup recommended to parse as true.'
+        Assert-True ($analysis.cache_temporary_bytes -gt 500MB -and $analysis.cache_temporary_bytes -lt 600MB) 'Expected cache/temporary bytes near 0.50 GB.'
+        Assert-True ($analysis.actual_size_bytes -gt 13GB) 'Expected actual component store size over 13 GB.'
+        Assert-Match $analysis.date_last_cleanup '2026-12-01'
+
+        $profileRoot = Join-Path $tempRoot 'profile-root'
+        foreach ($name in @('Administrator', 'builder', 'Public', 'Default')) {
+            New-Item -ItemType Directory -Path (Join-Path (Join-Path $profileRoot 'Users') $name) -Force | Out-Null
+        }
+        $profiles = & $module { param($p) Get-WdsUserProfileSummary -MountedPath $p } $profileRoot
+        Assert-Equal 2 $profiles.count
+
+        $policy = Get-WdsImageHealthPolicy
+        $bloated = Read-WdsJsonFile -Path (Join-Path $fixtureDir 'baseline.json')
+        $downloadStats = [pscustomobject]@{ present = $true; bytes = 2147483648; files = 10; directories = 2; errors = 0 }
+        Add-Member -InputObject $bloated.footprint.directories -NotePropertyName 'Windows\SoftwareDistribution\Download' -NotePropertyValue $downloadStats -Force
+        $oldStats = [pscustomobject]@{ present = $true; bytes = 5368709120; files = 100; directories = 20; errors = 0 }
+        Add-Member -InputObject $bloated.footprint.directories -NotePropertyName 'Windows.old' -NotePropertyValue $oldStats -Force
+        Add-Member -InputObject $bloated.footprint -NotePropertyName 'user_profiles' -NotePropertyValue ([pscustomobject]@{ count = 5 }) -Force
+        Add-Member -InputObject $bloated.readiness -NotePropertyName 'clone_identity' -NotePropertyValue ([pscustomobject]@{ wsus_client_id_present = $true; wsus_policy_configured = $true }) -Force
+        Add-Member -InputObject $bloated.component_store -NotePropertyName 'analysis' -NotePropertyValue ([pscustomobject]@{
+            cleanup_recommended = $true; reclaimable_packages = 7; cache_temporary_bytes = 536870912
+            backups_disabled_features_bytes = 6012954214; date_last_cleanup = '2026-12-01'
+        }) -Force
+
+        $checks = @(& $module { param($s, $p) Get-WdsSnapshotChecks -Snapshot $s -Policy $p } $bloated $policy)
+        foreach ($id in @('footprint.cache_directory', 'component_store.cleanup_recommended', 'footprint.user_profiles', 'readiness.wsus_client_id')) {
+            Assert-True (@($checks | Where-Object { $_.id -eq $id -and $_.severity -eq 'warn' }).Count -ge 1) "Expected readiness warning check '$id'."
+        }
+        Assert-Equal 2 @($checks | Where-Object { $_.id -eq 'footprint.cache_directory' -and $_.severity -eq 'warn' }).Count
+
+        $baseline = Read-WdsImageHealthSnapshot -Path (Join-Path $fixtureDir 'baseline.json')
+        $pair = Compare-WdsImageHealthSnapshot -BaselineSnapshot $baseline -CurrentSnapshot $bloated
+        Assert-Equal 'warning' $pair.summary.result
+        Assert-Equal 0 $pair.summary.counts.fail
+        foreach ($id in @('footprint.cache_directory', 'component_store.cleanup_recommended', 'footprint.user_profiles', 'readiness.wsus_client_id')) {
+            Assert-True (@($pair.findings | Where-Object { $_.id -eq $id -and $_.severity -eq 'warn' }).Count -ge 1) "Expected readiness warning finding '$id' to gate the release check."
+        }
+        Assert-Equal 5368709120 $pair.changes.footprint.directories['Windows.old'].current_bytes
     }
 
     Invoke-TestCase 'Helpers: UTC normalization, formatting, list handling, file hashing' {

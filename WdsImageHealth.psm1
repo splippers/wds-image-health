@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 
 $script:WdsHealthToolName = 'WdsImageHealth'
-$script:WdsHealthVersion = '1.2.0'
+$script:WdsHealthVersion = '1.3.0'
 $script:WdsHealthSchema = 'wds-image-health/1'
 $script:WdsHealthComparisonSchema = 'wds-image-health-comparison/1'
 $script:WdsHealthTrendSchema = 'wds-image-health-trend/1'

@@ -12,6 +12,22 @@
     "disabledServiceIncreaseWarn": 1,
     "disabledServiceIncreaseFail": 3,
     "tempDirectoryWarnBytes": 536870912,
+    "componentStoreCacheWarnBytes": 536870912,
+    "userProfileCountWarn": 2,
+    "cacheDirectoryWarnBytes": {
+      "Windows\\SoftwareDistribution": 1073741824,
+      "Windows\\SoftwareDistribution\\Download": 268435456,
+      "Windows\\SoftwareDistribution\\DeliveryOptimization": 268435456,
+      "Windows\\Logs": 268435456,
+      "Windows\\Panther": 104857600,
+      "Windows\\Minidump": 1048576,
+      "Windows\\servicing\\LCU": 268435456,
+      "Windows.old": 1048576,
+      "ProgramData\\Microsoft\\Windows Defender\\Scans\\History": 52428800,
+      "ProgramData\\Microsoft\\Windows Defender\\Quarantine": 1048576,
+      "ProgramData\\Package Cache": 1073741824,
+      "Users": 2147483648
+    },
     "watchedDirectoryGrowthPercent": {
       "Windows\\WinSxS": 15,
       "Windows\\Installer": 30

@@ -55,6 +55,12 @@ Optional policy JSON. Defaults to wds-health-policy.json next to the module.
 .PARAMETER Force
 Replace an existing baseline. The old baseline.json is copied to archive\ first.
 
+.PARAMETER AllowUnhealthyBaseline
+Install the baseline even when the capture health is CRITICAL. Without this switch a
+critical capture is refused: baseline.json is not created or replaced, any existing
+baseline is left untouched, and the script exits 2. Use only when the critical finding
+is understood and intentional.
+
 .EXAMPLE
 .\New-WdsImageBaseline.ps1 -WimPath D:\Images\Win11-24H2-Baseline.wim -ImageIndex 1 -Label '2026.11-baseline' -Deep
 
@@ -90,7 +96,8 @@ param(
     [switch]$SkipFootprintScan,
     [string]$ScratchPath,
     [string]$PolicyPath,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$AllowUnhealthyBaseline
 )
 
 $ErrorActionPreference = 'Stop'
@@ -113,13 +120,20 @@ try {
         Write-Host ("  WIM SHA256 : {0}" -f $(if ($snapshot.source.wim_sha256) { $snapshot.source.wim_sha256 } else { 'skipped/unavailable' }))
     }
     Write-Host ("  Health     : {0} - {1} fail, {2} warn, {3} info" -f $summary.overall.ToUpperInvariant(), $summary.counts.fail, $summary.counts.warn, $summary.counts.info)
-    Write-Host ("  Baseline   : {0}" -f $result.baseline_path)
+    if ($result.saved) {
+        Write-Host ("  Baseline   : {0}" -f $result.baseline_path)
+    } else {
+        Write-Host '  Baseline   : NOT SAVED - capture health is CRITICAL.' -ForegroundColor Red
+        Write-Host '               Any existing baseline.json was left untouched.'
+        Write-Host '               Fix the VM/image and re-capture, or rerun with -AllowUnhealthyBaseline'
+        Write-Host '               only if the critical finding is understood and intentional.'
+    }
     if ($result.archived_path) { Write-Host ("  Archived   : {0}" -f $result.archived_path) }
     foreach ($check in @($snapshot.checks | Where-Object { $_.severity -in @('fail', 'warn') })) {
         Write-Host ("    [{0}] {1}: {2}" -f $check.severity.ToUpperInvariant(), $check.title, $check.detail)
     }
     Write-Host ''
-    exit 0
+    exit $result.exit_code
 } catch {
     [Console]::Error.WriteLine("ERROR: " + $_.Exception.Message)
     exit 1

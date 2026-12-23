@@ -3,13 +3,26 @@
 Read-only health capture, release gating, comparison and trend reporting for WDS Windows 11
 images (`install.wim`) and live pre-capture VMs.
 
+It answers the golden-image question — *am I ready to capture?* — before sysprep/capture:
+is servicing settled with no pending reboot, is the component store as lean as DISM can make
+it (reclaimable packages, cache/temporary data), have dumpable caches and setup leftovers
+(Windows Update download cache, Delivery Optimization, logs, `Windows.old`, crash dumps,
+Defender history/quarantine, leftover user profiles) been cleared, and is anything baked in
+that would be cloned to every machine (for example a WSUS client ID)? At wide-rollout scale
+(1,000+ clones) every wasted megabyte and every duplicated identity is multiplied, so those
+absolute limits gate the release check even when the baseline had the same bloat. The tool is
+read-only: it reports what to clean or update, it never cleans or updates anything itself, and
+it cannot prove no newer updates are offered by Windows Update/WSUS — check that on the VM.
+
 The workflow is:
 
 1. Capture a **baseline** once with `New-WdsImageBaseline.ps1` (from a WIM, a mounted image, or
    directly from the running VM with `-Online`).
 2. Before image capture, run `Test-WdsImageRelease.ps1 -Online` directly on the prepared VM to
    verify that every prep step matches the baseline (updates, drivers, apps, features, services,
-   readiness/answer files, pending reboot, component-store health and footprint).
+   readiness/answer files, pending reboot, component-store health and footprint) and that the
+   absolute capture-readiness limits pass (caches dumped, component-store cleanup not
+   recommended, profile count sane, no cloned WSUS client ID).
 3. For each released WIM, run `Test-WdsImageRelease.ps1` against the same health store. It captures
    a snapshot and compares it with both `baseline.json` and the previous release snapshot.
 4. Periodically run `Get-WdsImageHealthTrend.ps1` to produce a chronological trend across all stored
@@ -133,8 +146,8 @@ uses `-Online`, `-Deep`, and Windows PowerShell (`powershell.exe`).
 
 | Command | What it does |
 | --- | --- |
-| `update.cmd` | Downloads the latest `main` commit from GitHub, syncs the code tree (without touching the health store), writes `.synced-commit`, and runs the test suite. |
-| `baseline.cmd [label] [force]` | Captures the live baseline with `-Deep`. Pass `force` to replace an existing baseline via `-Force` (the old one is archived). |
+| `update.cmd [main\|release]` | Downloads the latest `main` commit from GitHub (or, with `release`, the commit behind the latest published GitHub release), runs the test suite against the downloaded tree **before** syncing it, then syncs the code tree without touching the health store and writes `.synced-commit`. A failing download leaves the existing tree untouched. |
+| `baseline.cmd [label] [force] [allow-unhealthy]` | Captures the live baseline with `-Deep`. Pass `force` to replace an existing baseline via `-Force` (the old one is archived). A `CRITICAL` capture is refused (exit `2`, existing baseline untouched) unless `allow-unhealthy` is passed. |
 | `check.cmd [label]` | Main pre-capture gate: captures a live snapshot, compares against `baseline.json` and the previous snapshot, writes reports, and exits `2` on fail or warning (`-FailOnWarning`). |
 | `snapshot.cmd [label]` | Captures a live snapshot only (no comparison). |
 | `compare.cmd [current.json] [previous.json]` | Recompares the latest stored snapshot (plus the one before it) against `baseline.json`, or explicit current/previous snapshot files. Reports go to `<StorePath>\reports`. |
@@ -191,7 +204,9 @@ Used by `New-WdsImageBaseline.ps1`, `Get-WdsImageHealthSnapshot.ps1` and `Test-W
 Additional parameters:
 
 - `New-WdsImageBaseline.ps1`: `-Force` replaces an existing `baseline.json` after copying it to
-  `archive\`.
+  `archive\`. `-AllowUnhealthyBaseline` installs a baseline whose capture health is `CRITICAL`;
+  without it, a critical capture is refused, `baseline.json` is not created or replaced, and the
+  script exits `2`.
 - `Get-WdsImageHealthSnapshot.ps1`: `-OutputPath <file>` writes to an explicit file instead of
   `snapshots\<stem>.json` under the store.
 - `Test-WdsImageRelease.ps1`: `-FailOnWarning` treats warnings as gate failures.
@@ -221,7 +236,9 @@ Each snapshot is stored as JSON (`wds-image-health/1`) and includes:
 - **SetupComplete metadata**: presence, path, bytes and SHA256 for
   `Windows\Setup\Scripts\SetupComplete.cmd`/`.ps1`.
 - **Component store**: DISM `CheckHealth` result by default; `ScanHealth` result when `-Deep` is
-  used.
+  used; plus `AnalyzeComponentStore` on every capture (actual/shared/backups/cache sizes, date
+  of last cleanup, reclaimable package count, cleanup-recommended flag) so a bloated WinSxS is
+  visible before capture, not after rollout.
 - **Packages and updates**: all OS packages with state/release type, update count and KB/package
   inventory, plus count by package state.
 - **Optional features and capabilities**: inventory with state and enabled/installed counts.
@@ -234,8 +251,14 @@ Each snapshot is stored as JSON (`wds-image-health/1`) and includes:
 - **Key component versions**: Windows kernel, Windows PowerShell, .NET Framework release/version,
   installed .NET runtimes, Edge, WebView2 and Defender engine.
 - **Footprint**: bytes, files, directories and scan errors for `Windows`, `Windows\WinSxS`,
-  `Windows\Installer`, `Windows\SoftwareDistribution`, `Windows\Temp`, `Windows\Logs`,
-  `Windows\Panther`, `Program Files`, `Program Files (x86)`, `ProgramData` and `Users`.
+  `Windows\Installer`, `Windows\SoftwareDistribution` (including its `Download` and
+  `DeliveryOptimization` caches), `Windows\Temp`, `Windows\Logs`, `Windows\Panther`,
+  `Windows\Minidump`, `Windows\servicing\LCU`, `Windows.old`, Defender scan history/quarantine,
+  `ProgramData\Package Cache`, `Program Files`, `Program Files (x86)`, `ProgramData` and
+  `Users`, plus a count of non-default user profiles (names are not stored).
+- **Clone identity**: booleans only — whether a WSUS `SusClientId` is present (sysprep
+  `/generalize` does not reset it, so it would be cloned to every machine) and whether WSUS
+  policy is configured. Identity values themselves are never stored.
 - **Collection status**: per-section collection errors (collectors that fail are recorded rather
   than aborting the whole capture) and capture durations.
 - **Snapshot checks**: capture-time checks for component-store health, sysprep state, pending reboot
@@ -256,7 +279,10 @@ The gate is based on findings **vs baseline** (`-FailOnWarning` makes warnings b
 Comparison findings cover:
 
 - **Identity/OS**: architecture/edition/product changes, feature-build changes, UBR decrease,
-  display version change; self-comparison does not emit spurious findings.
+  display version change, and an informational finding when the capture mode differs from the
+  reference (for example an online snapshot compared with a WIM baseline, where ImageState,
+  footprint and WIM-metadata differences are expected); self-comparison does not emit spurious
+  findings.
 - **Readiness**: unexpected `ImageState`, pending reboot markers, invalid/removed/changed
   `unattend.xml` (metadata/hash changes, answer file not stored), SetupComplete changes.
 - **Component store**: unrepairable/repairable corruption, unknown state, improvement, deep scan
@@ -275,7 +301,10 @@ Comparison findings cover:
 - **Key components**: protected components missing, removed, or version changes.
 - **Footprint**: WIM growth vs baseline (warn/fail thresholds), uncompressed image growth
   (warn/fail), watched-directory growth (for example `Windows\WinSxS`,
-  `Windows\Installer`), and `Windows\Temp` over the policy limit.
+  `Windows\Installer`), `Windows\Temp` over the policy limit, and absolute capture-readiness
+  limits that gate regardless of the baseline: dumpable cache/setup directories over their
+  `cacheDirectoryWarnBytes` limits, DISM recommending component-store cleanup, more non-default
+  user profiles than `userProfileCountWarn`, and a present WSUS client ID.
 - **Collection errors**: snapshot collectors that failed are surfaced as warnings.
 
 A release comparison also includes a `previous_comparison` against the most recent prior release
@@ -286,8 +315,8 @@ The previous-release section is context in the report; the gate uses the baselin
 
 `wds-health-policy.json` sits next to `WdsImageHealth.psm1` and is loaded automatically. Pass
 `-PolicyPath` to use another file. Policy files are **overlaid** on built-in defaults: thresholds
-and lists you omit keep their defaults (supplying `watchedDirectoryGrowthPercent` replaces the whole
-watched-directory map).
+and lists you omit keep their defaults (supplying `watchedDirectoryGrowthPercent` or
+`cacheDirectoryWarnBytes` replaces that whole map).
 
 Default policy:
 
@@ -306,6 +335,22 @@ Default policy:
     "disabledServiceIncreaseWarn": 1,
     "disabledServiceIncreaseFail": 3,
     "tempDirectoryWarnBytes": 536870912,
+    "componentStoreCacheWarnBytes": 536870912,
+    "userProfileCountWarn": 2,
+    "cacheDirectoryWarnBytes": {
+      "Windows\\SoftwareDistribution": 1073741824,
+      "Windows\\SoftwareDistribution\\Download": 268435456,
+      "Windows\\SoftwareDistribution\\DeliveryOptimization": 268435456,
+      "Windows\\Logs": 268435456,
+      "Windows\\Panther": 104857600,
+      "Windows\\Minidump": 1048576,
+      "Windows\\servicing\\LCU": 268435456,
+      "Windows.old": 1048576,
+      "ProgramData\\Microsoft\\Windows Defender\\Scans\\History": 52428800,
+      "ProgramData\\Microsoft\\Windows Defender\\Quarantine": 1048576,
+      "ProgramData\\Package Cache": 1073741824,
+      "Users": 2147483648
+    },
     "watchedDirectoryGrowthPercent": {
       "Windows\\WinSxS": 15,
       "Windows\\Installer": 30
@@ -343,8 +388,9 @@ your build workflow uses different states.
 | `2` | Gate failure: at least one `fail` finding, or any `warn` finding when `-FailOnWarning` is used. |
 | `1` | Runtime or capture error (missing baseline, WIM/DISM failure, invalid policy, dismount failure, etc.). |
 
-`New-WdsImageBaseline.ps1`, `Get-WdsImageHealthSnapshot.ps1` and `Get-WdsImageHealthTrend.ps1`
-return `0` on success and `1` on error.
+`Get-WdsImageHealthSnapshot.ps1` and `Get-WdsImageHealthTrend.ps1` return `0` on success and `1`
+on error. `New-WdsImageBaseline.ps1` returns `0` when the baseline is installed, `2` when a
+`CRITICAL` capture is refused (see `-AllowUnhealthyBaseline`), and `1` on error.
 
 ## Health store layout
 
@@ -366,7 +412,8 @@ return `0` on success and `1` on error.
 - `Test-WdsImageRelease.ps1` refuses to run if `baseline.json` does not exist.
 - `New-WdsImageBaseline.ps1` refuses to overwrite an existing baseline unless `-Force` is used.
   With `-Force`, the old `baseline.json` is copied into `archive\` before the new baseline is
-  written.
+  written. A `CRITICAL` capture is refused entirely (no create, replace or archive) unless
+  `-AllowUnhealthyBaseline` is passed.
 - Reports are self-contained: Markdown for humans/diffs, JSON for automation, and an HTML file with
   embedded CSS and inline SVG charts (no scripts or external assets).
 - Trend reports read `baseline.json` and `snapshots\*.json`; `archive\` is not included. A baseline
@@ -417,7 +464,7 @@ When `-Force` re-baselines:
 `tests\fixtures\`: it checks script parsing, policy overlay/validation, comparison scenarios
 (pass/warn/fail/schema checks/custom policy), Markdown/HTML/JSON report generation and HTML escaping,
 trend reports and SVG charts, mocked baseline/release workflows including online capture plumbing,
-archive and exit gates, helper formatting/UTC normalization, and platform-neutral capture helpers
+critical-baseline refusal, capture-mode mismatch, archive and exit gates, helper formatting/UTC normalization, and platform-neutral capture helpers
 (footprint stats, version directory selection, answer-file metadata, checks and key components).
 
 ```powershell
@@ -429,6 +476,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-WdsImageH
 The suite can run on Linux/macOS with PowerShell 7 for offline comparison/report/trend tests. The
 actual WIM mount, live `-Online` capture, DISM queries and registry access require Windows with DISM
 and administrator rights and cannot be exercised by the offline suite.
+
+CI (`.github/workflows/tests.yml`) runs the suite on Windows PowerShell 5.1 — the in-box shell
+on the Windows 11 live VM this tool is built for — for every push to `main` and every pull
+request. Tagging `v<version>` (matching
+`WdsHealthVersion` in `WdsImageHealth.psm1`) runs `.github/workflows/release.yml`: it tests,
+packages a zip plus SHA256 checksum, and publishes a GitHub release that `update.cmd release`
+can then follow.
 
 ## License
 
@@ -451,7 +505,7 @@ wds-image-health\
     Test-WdsImageRelease.ps1
     Compare-WdsImageHealth.ps1
     Get-WdsImageHealthTrend.ps1
-    update.cmd                  Sync code from GitHub, verify tests
+    update.cmd                  Sync code from GitHub (main or release), test before syncing
     baseline.cmd                Live baseline shortcut
     check.cmd                   Live pre-capture gate shortcut
     snapshot.cmd                Live snapshot shortcut
@@ -464,6 +518,8 @@ wds-image-health\
     tests\
         Invoke-WdsImageHealthTests.ps1
         fixtures\                Synthetic baseline/previous/pass/warn/fail snapshots
+    .github\workflows\          CI tests (Windows PowerShell 5.1) and tagged releases
+    .gitattributes              CRLF for .cmd wrappers, LF elsewhere
     LICENSE
     README.md
     GUIDANCE.md                 Live VM command guide and GitHub sync steps
