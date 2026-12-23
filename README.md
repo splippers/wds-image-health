@@ -122,6 +122,40 @@ Re-baseline after a planned platform change:
     -Deep -Force
 ```
 
+## Windows `.cmd` shortcuts (live VM workflow)
+
+For live Hyper-V VM pre-capture checks, use the `.cmd` wrappers in the repository root from an
+**elevated Command Prompt**. They default the health store to `C:\WdsImageHealth`; override it for
+the current window with `set WDS_HEALTH_STORE=D:\OtherStore` if needed. Every capture wrapper
+uses `-Online`, `-Deep`, and Windows PowerShell (`powershell.exe`).
+
+| Command | What it does |
+| --- | --- |
+| `update.cmd` | Downloads the latest `main` commit from GitHub, syncs the code tree (without touching the health store), writes `.synced-commit`, and runs the test suite. |
+| `baseline.cmd [label] [force]` | Captures the live baseline with `-Deep`. Pass `force` to replace an existing baseline via `-Force` (the old one is archived). |
+| `check.cmd [label]` | Main pre-capture gate: captures a live snapshot, compares against `baseline.json` and the previous snapshot, writes reports, and exits `2` on fail or warning (`-FailOnWarning`). |
+| `snapshot.cmd [label]` | Captures a live snapshot only (no comparison). |
+| `compare.cmd [current.json] [previous.json]` | Recompares the latest stored snapshot (plus the one before it) against `baseline.json`, or explicit current/previous snapshot files. Reports go to `<StorePath>\reports`. |
+| `trend.cmd` | Builds the chronological trend report in `<StorePath>\reports`. |
+
+Typical sequence:
+
+```bat
+update.cmd
+baseline.cmd golden
+check.cmd vm01-precapture
+trend.cmd
+```
+
+After an intentional platform change: `trend.cmd` first, then `baseline.cmd golden-2027.01 force`.
+
+- If `update.cmd` detects that the upstream `update.cmd` itself changed, it writes the new launcher
+  to `update.cmd.new` so the currently running batch file is not overwritten; replace it after the
+  command finishes. Other code files are updated immediately.
+- Keep the health store outside the code tree (the default `C:\WdsImageHealth` is fine).
+- Exit codes from `check.cmd` and `compare.cmd` match the PowerShell scripts: `0` pass, `2` gate
+  failure, `1` runtime/capture error.
+
 ## Scripts and parameters
 
 | Script | Purpose |
@@ -415,6 +449,15 @@ wds-image-health\
     Test-WdsImageRelease.ps1
     Compare-WdsImageHealth.ps1
     Get-WdsImageHealthTrend.ps1
+    update.cmd                  Sync code from GitHub, verify tests
+    baseline.cmd                Live baseline shortcut
+    check.cmd                   Live pre-capture gate shortcut
+    snapshot.cmd                Live snapshot shortcut
+    compare.cmd                 Recompare latest/explicit snapshots
+    trend.cmd                   Trend report shortcut
+    tools\
+        Update-WdsImageHealth.ps1
+        Compare-WdsLatestSnapshot.ps1
     wds-health-policy.json
     tests\
         Invoke-WdsImageHealthTests.ps1

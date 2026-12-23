@@ -102,6 +102,29 @@ try {
         }
     }
 
+    Invoke-TestCase 'Command wrappers: present, CRLF, and wired to expected scripts' {
+        $wrappers = [ordered]@{
+            'update.cmd'   = 'Update-WdsImageHealth.ps1'
+            'baseline.cmd' = 'New-WdsImageBaseline.ps1'
+            'check.cmd'    = 'Test-WdsImageRelease.ps1'
+            'snapshot.cmd' = 'Get-WdsImageHealthSnapshot.ps1'
+            'compare.cmd'  = 'Compare-WdsLatestSnapshot.ps1'
+            'trend.cmd'    = 'Get-WdsImageHealthTrend.ps1'
+        }
+        foreach ($name in $wrappers.Keys) {
+            $path = Join-Path $projectRoot $name
+            Assert-File $path
+            $text = [System.IO.File]::ReadAllText($path)
+            Assert-True ($text.Contains("`r`n")) "$name should use CRLF line endings."
+            Assert-False ($text -match "(?<!`r)`n") "$name should not contain bare LF line endings."
+            Assert-Match $text ([regex]::Escape($wrappers[$name])) "$name should invoke its expected script."
+            Assert-Match $text 'powershell\.exe -NoProfile -ExecutionPolicy Bypass -File' "$name should invoke Windows PowerShell with bypass."
+        }
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'baseline.cmd'))) '-Online' 'baseline.cmd should use online capture.'
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'check.cmd'))) '-FailOnWarning' 'check.cmd should use a strict gate.'
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'trend.cmd'))) 'WDS_HEALTH_STORE' 'trend.cmd should use the shared store.'
+    }
+
     Invoke-TestCase 'Policy: default file loads and validates' {
         $policy = Get-WdsImageHealthPolicy
         Assert-Equal 'wds-image-health-policy/1' $policy.schema
