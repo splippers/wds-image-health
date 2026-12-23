@@ -134,12 +134,6 @@ try {
         Assert-True ($preSyncTestAt -ge 0 -and $robocopyAt -gt $preSyncTestAt) 'Updater must run the test suite against the downloaded tree before robocopy syncs it.'
         Assert-Match $updater 'Nothing was synced' 'Updater should leave the existing tree untouched when pre-sync tests fail.'
 
-        $ciWorkflow = Join-Path $projectRoot '.github/workflows/tests.yml'
-        Assert-File $ciWorkflow
-        $ciText = [System.IO.File]::ReadAllText($ciWorkflow)
-        Assert-Match $ciText 'windows-latest' 'CI should run the suite on Windows.'
-        Assert-Match $ciText 'shell: powershell' 'CI should use in-box Windows PowerShell 5.1, as on the Windows 11 VM.'
-        Assert-File (Join-Path $projectRoot '.github/workflows/release.yml')
         Assert-File (Join-Path $projectRoot '.gitattributes')
     }
 

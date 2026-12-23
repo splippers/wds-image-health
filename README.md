@@ -477,12 +477,10 @@ The suite can run on Linux/macOS with PowerShell 7 for offline comparison/report
 actual WIM mount, live `-Online` capture, DISM queries and registry access require Windows with DISM
 and administrator rights and cannot be exercised by the offline suite.
 
-CI (`.github/workflows/tests.yml`) runs the suite on Windows PowerShell 5.1 — the in-box shell
-on the Windows 11 live VM this tool is built for — for every push to `main` and every pull
-request. Tagging `v<version>` (matching
-`WdsHealthVersion` in `WdsImageHealth.psm1`) runs `.github/workflows/release.yml`: it tests,
-packages a zip plus SHA256 checksum, and publishes a GitHub release that `update.cmd release`
-can then follow.
+Run the suite on Windows PowerShell 5.1 — the in-box shell on the Windows 11 live VM this tool
+is built for — before tagging a release. Publishing a GitHub release (tag `v<version>`, matching
+`WdsHealthVersion` in `WdsImageHealth.psm1`) lets `update.cmd release` follow tagged code
+instead of `main`.
 
 ## License
 
@@ -518,7 +516,6 @@ wds-image-health\
     tests\
         Invoke-WdsImageHealthTests.ps1
         fixtures\                Synthetic baseline/previous/pass/warn/fail snapshots
-    .github\workflows\          CI tests (Windows PowerShell 5.1) and tagged releases
     .gitattributes              CRLF for .cmd wrappers, LF elsewhere
     LICENSE
     README.md
