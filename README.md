@@ -133,7 +133,7 @@ uses `-Online`, `-Deep`, and Windows PowerShell (`powershell.exe`).
 
 | Command | What it does |
 | --- | --- |
-| `update.cmd` | Downloads the latest `main` commit from GitHub, syncs the code tree (without touching the health store), writes `.synced-commit`, and runs the test suite. |
+| `update.cmd` | Shows the latest `main` commit and asks you to confirm it (or install a pinned `-Commit <sha>`), runs the test suite on a staging copy, and only if it passes syncs the code tree (without touching the health store) and writes `.synced-commit`. |
 | `baseline.cmd [label] [force]` | Captures the live baseline with `-Deep`. Pass `force` to replace an existing baseline via `-Force` (the old one is archived). |
 | `check.cmd [label]` | Main pre-capture gate: captures a live snapshot, compares against `baseline.json` and the previous snapshot, writes reports, and exits `2` on fail or warning (`-FailOnWarning`). |
 | `snapshot.cmd [label]` | Captures a live snapshot only (no comparison). |

@@ -125,6 +125,22 @@ try {
         Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'trend.cmd'))) 'WDS_HEALTH_STORE' 'trend.cmd should use the shared store.'
     }
 
+    Invoke-TestCase 'Updater: pins a commit, confirms, and tests before copying' {
+        $path = Join-Path $projectRoot 'tools\Update-WdsImageHealth.ps1'
+        $errors = $null; $tokens = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+        Assert-Equal 0 $errors.Count 'Update script should parse.'
+        $names = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+        foreach ($required in @('Commit', 'Yes', 'SkipTests')) {
+            Assert-True ($names -contains $required) "Update script should expose -$required."
+        }
+        $text = [System.IO.File]::ReadAllText($path)
+        $testAt = $text.IndexOf('Invoke-WdsImageHealthTests.ps1', $text.IndexOf('Running test suite'))
+        $copyAt = $text.IndexOf('robocopy.exe')
+        Assert-True ($testAt -gt 0 -and $copyAt -gt 0 -and $testAt -lt $copyAt) 'Tests must run before files are copied to the target.'
+        Assert-Match ([System.IO.File]::ReadAllText((Join-Path $projectRoot 'update.cmd'))) '%\*' 'update.cmd should forward its arguments.'
+    }
+
     Invoke-TestCase 'Policy: default file loads and validates' {
         $policy = Get-WdsImageHealthPolicy
         Assert-Equal 'wds-image-health-policy/1' $policy.schema

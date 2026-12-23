@@ -1,0 +1,13 @@
+# Health stores, snapshots and test output must never be committed.
+*.wim
+*.esd
+*.swm
+/store/
+/HealthStore/
+/ImageHealth/
+*.snapshot.json
+.synced-commit
+update.cmd.new
+tests/output/
+tests/.tmp/
+*.log
