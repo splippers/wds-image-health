@@ -248,6 +248,13 @@ function Compare-WdsCorePair {
         }
     }
 
+    $refCaptureMode = [string](Get-WdsField $Reference 'source.mounted_from' '')
+    $curCaptureMode = [string](Get-WdsField $Current 'source.mounted_from' '')
+    $changes.capture_mode = New-WdsValuePair $refCaptureMode $curCaptureMode
+    if ($refCaptureMode -and $curCaptureMode -and $refCaptureMode -ne $curCaptureMode) {
+        New-WdsFinding -Findings $findings -Id 'identity.capture_mode_changed' -Category 'Identity' -Severity 'info' -Title 'Capture mode differs from the reference snapshot' -Detail "Reference was captured as '$refCaptureMode'; current was captured as '$curCaptureMode'. Some differences are expected between modes (ImageState, footprint, Users and WIM metadata), so treat mode-shaped findings with care and prefer like-for-like captures, or separate health stores, for strict gating." -Reference $refCaptureMode -CurrentValue $curCaptureMode
+    }
+
     $refSha = [string](Get-WdsField $Reference 'source.wim_sha256' '')
     $curSha = [string](Get-WdsField $Current 'source.wim_sha256' '')
     $refSnapshotId = [string](Get-WdsField $Reference 'snapshot_id' '')
@@ -793,8 +800,8 @@ function Compare-WdsCorePair {
     if ($curDirObj -is [System.Collections.IDictionary]) { $refDirNames += @($curDirObj.Keys | ForEach-Object { [string]$_ }) }
     elseif ($null -ne $curDirObj) { $refDirNames += @($curDirObj.PSObject.Properties | ForEach-Object { $_.Name }) }
     foreach ($dirName in @($refDirNames | Sort-Object -Unique)) {
-        $refBytes = Get-WdsField $Reference ("footprint.directories." + $dirName + ".bytes")
-        $curBytes = Get-WdsField $Current ("footprint.directories." + $dirName + ".bytes")
+        $refBytes = Get-WdsFootprintDirectoryBytes -Snapshot $Reference -Directory $dirName
+        $curBytes = Get-WdsFootprintDirectoryBytes -Snapshot $Current -Directory $dirName
         $delta = $null
         if ($null -ne $refBytes -and $null -ne $curBytes) { $delta = [long]$curBytes - [long]$refBytes }
         $footprintChanges.directories[$dirName] = [ordered]@{
@@ -838,18 +845,38 @@ function Compare-WdsCorePair {
     if ($null -ne $watched -and $watched -is [System.Collections.IDictionary]) {
         foreach ($dirName in $watched.Keys) {
             $limit = [double]$watched[$dirName]
-            $refBytes = Get-WdsField $Reference ("footprint.directories." + $dirName + ".bytes")
-            $curBytes = Get-WdsField $Current ("footprint.directories." + $dirName + ".bytes")
+            $refBytes = Get-WdsFootprintDirectoryBytes -Snapshot $Reference -Directory $dirName
+            $curBytes = Get-WdsFootprintDirectoryBytes -Snapshot $Current -Directory $dirName
             $pct = Get-WdsPercentChange -Reference $refBytes -Current $curBytes
             if ($null -ne $pct -and $pct -gt 0 -and $pct -ge $limit) {
                 New-WdsFinding -Findings $findings -Id 'footprint.directory_growth' -Category 'Footprint' -Severity 'warn' -Title "Watched directory grew beyond the policy threshold: $dirName" -Detail ("{0} grew {1} ({2} -> {3}); policy threshold {4}%." -f $dirName, (Format-WdsPercent $pct), (Format-WdsBytes -Bytes $refBytes), (Format-WdsBytes -Bytes $curBytes), $limit) -Reference (Format-WdsBytes -Bytes $refBytes) -CurrentValue (Format-WdsBytes -Bytes $curBytes)
             }
         }
     }
-    $curTemp = Get-WdsField $Current 'footprint.directories.Windows\Temp.bytes'
+    $curTemp = Get-WdsFootprintDirectoryBytes -Snapshot $Current -Directory 'Windows\Temp'
     $tempLimit = [double]$Policy.thresholds.tempDirectoryWarnBytes
     if ($null -ne $curTemp -and [double]$curTemp -gt $tempLimit) {
-        New-WdsFinding -Findings $findings -Id 'footprint.temp_directory' -Category 'Footprint' -Severity 'warn' -Title 'Windows\Temp exceeds the policy size limit' -Detail ("{0} vs limit {1}." -f (Format-WdsBytes -Bytes $curTemp), (Format-WdsBytes -Bytes $tempLimit)) -Reference (Format-WdsBytes -Bytes (Get-WdsField $Reference 'footprint.directories.Windows\Temp.bytes')) -CurrentValue (Format-WdsBytes -Bytes $curTemp)
+        New-WdsFinding -Findings $findings -Id 'footprint.temp_directory' -Category 'Footprint' -Severity 'warn' -Title 'Windows\Temp exceeds the policy size limit' -Detail ("{0} vs limit {1}." -f (Format-WdsBytes -Bytes $curTemp), (Format-WdsBytes -Bytes $tempLimit)) -Reference (Format-WdsBytes -Bytes (Get-WdsFootprintDirectoryBytes -Snapshot $Reference -Directory 'Windows\Temp')) -CurrentValue (Format-WdsBytes -Bytes $curTemp)
+    }
+
+    # Absolute capture-readiness limits (not just drift vs the reference):
+    # caches, reclaimable component-store packages, leftover profiles and a
+    # baked-in WSUS client ID are cloned to every deployed machine, so they
+    # gate even when the baseline had them too.
+    $cacheResult = Get-WdsCacheDirectoryBreaches -Snapshot $Current -Policy $Policy
+    foreach ($breach in @($cacheResult.breaches)) {
+        New-WdsFinding -Findings $findings -Id 'footprint.cache_directory' -Category 'Footprint' -Severity 'warn' -Title ("Dumpable cache/setup leftovers over policy limit: {0}" -f $breach.directory) -Detail ("{0} vs limit {1}. Clear before capture if this is cache or setup leftovers." -f (Format-WdsBytes -Bytes $breach.bytes), (Format-WdsBytes -Bytes $breach.limit_bytes)) -Reference (Format-WdsBytes -Bytes (Get-WdsFootprintDirectoryBytes -Snapshot $Reference -Directory $breach.directory)) -CurrentValue (Format-WdsBytes -Bytes $breach.bytes)
+    }
+    $curAnalysis = Get-WdsField $Current 'component_store.analysis'
+    if ($null -ne $curAnalysis -and (Get-WdsField $curAnalysis 'cleanup_recommended') -eq $true) {
+        New-WdsFinding -Findings $findings -Id 'component_store.cleanup_recommended' -Category 'Component store' -Severity 'warn' -Title 'DISM recommends component store cleanup before capture' -Detail ("Reclaimable packages: {0}; cache/temporary: {1}; backups/disabled features: {2}; last cleanup: {3}." -f (Get-WdsField $curAnalysis 'reclaimable_packages'), (Format-WdsBytes -Bytes (Get-WdsField $curAnalysis 'cache_temporary_bytes')), (Format-WdsBytes -Bytes (Get-WdsField $curAnalysis 'backups_disabled_features_bytes')), (Get-WdsField $curAnalysis 'date_last_cleanup')) -Reference (Get-WdsField $Reference 'component_store.analysis.reclaimable_packages') -CurrentValue (Get-WdsField $curAnalysis 'reclaimable_packages')
+    }
+    $curProfileCount = Get-WdsField $Current 'footprint.user_profiles.count'
+    if ($null -ne $curProfileCount -and [double]$curProfileCount -gt [double]$Policy.thresholds.userProfileCountWarn) {
+        New-WdsFinding -Findings $findings -Id 'footprint.user_profiles' -Category 'Footprint' -Severity 'warn' -Title 'More user profiles than expected in a golden image' -Detail ("{0} non-default profiles vs policy limit {1}. Leftover build profiles are cloned to every machine." -f $curProfileCount, $Policy.thresholds.userProfileCountWarn) -Reference (Get-WdsField $Reference 'footprint.user_profiles.count') -CurrentValue $curProfileCount
+    }
+    if ([bool](Get-WdsField $Current 'readiness.clone_identity.wsus_client_id_present' $false)) {
+        New-WdsFinding -Findings $findings -Id 'readiness.wsus_client_id' -Category 'Readiness' -Severity 'warn' -Title 'WSUS client ID is present and would be cloned' -Detail 'Delete SusClientId and SusClientIdValidation before capture so each clone registers as its own WSUS client; sysprep /generalize does not reset it.' -Reference ([bool](Get-WdsField $Reference 'readiness.clone_identity.wsus_client_id_present' $false)) -CurrentValue $true
     }
 
     $sortedFindings = @($findings | Sort-Object -Property @{ Expression = { switch ($_.severity) { 'fail' { 0 } 'warn' { 1 } 'info' { 2 } default { 3 } } } }, @{ Expression = { $_.category } })

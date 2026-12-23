@@ -13,7 +13,11 @@ if errorlevel 1 (
 set "LABEL=%~1"
 if not defined LABEL set "LABEL=baseline"
 set "FORCE="
+set "ALLOW_UNHEALTHY="
 if /i "%~2"=="force" set "FORCE=-Force"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\New-WdsImageBaseline.ps1" -Online -Label "%LABEL%" -StorePath "%WDS_HEALTH_STORE%" -Deep %FORCE%
+if /i "%~2"=="allow-unhealthy" set "ALLOW_UNHEALTHY=-AllowUnhealthyBaseline"
+if /i "%~3"=="force" set "FORCE=-Force"
+if /i "%~3"=="allow-unhealthy" set "ALLOW_UNHEALTHY=-AllowUnhealthyBaseline"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\New-WdsImageBaseline.ps1" -Online -Label "%LABEL%" -StorePath "%WDS_HEALTH_STORE%" -Deep %FORCE% %ALLOW_UNHEALTHY%
 set "RC=%ERRORLEVEL%"
 exit /b %RC%

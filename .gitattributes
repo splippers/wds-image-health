@@ -1,0 +1,8 @@
+# Batch wrappers must keep CRLF or cmd.exe can misparse labels/blocks.
+*.cmd text eol=crlf
+# Everything else is LF in the repo; PowerShell handles LF fine.
+*.ps1 text eol=lf
+*.psm1 text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf

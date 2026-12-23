@@ -28,7 +28,8 @@ function Invoke-WdsImageBaseline {
         [switch]$SkipFootprintScan,
         [string]$ScratchPath,
         [string]$PolicyPath,
-        [switch]$Force
+        [switch]$Force,
+        [switch]$AllowUnhealthyBaseline
     )
     $store = Resolve-WdsFullPath -Path $StorePath
     $baselinePath = Join-Path $store 'baseline.json'
@@ -57,6 +58,23 @@ function Invoke-WdsImageBaseline {
     }
 
     $snapshot = Get-WdsImageHealthSnapshot @capture
+
+    # A critical capture must not silently become (or replace) the golden baseline:
+    # every later gate would be measured against an unhealthy reference. Refuse to
+    # install it unless the caller explicitly opts in; any existing baseline is
+    # left untouched and unarchived in that case.
+    $overall = [string](Get-WdsField $snapshot 'summary.overall' '')
+    if ($overall -eq 'critical' -and -not $AllowUnhealthyBaseline) {
+        return [ordered]@{
+            action         = 'baseline'
+            snapshot       = $snapshot
+            baseline_path  = $null
+            archived_path  = $null
+            saved          = $false
+            exit_code      = 2
+            refused_reason = 'critical'
+        }
+    }
 
     if (-not (Test-Path -LiteralPath $store)) { New-Item -ItemType Directory -Path $store -Force | Out-Null }
     $archivedPath = $null
@@ -91,6 +109,9 @@ function Invoke-WdsImageBaseline {
         snapshot       = $snapshot
         baseline_path  = $savedPath
         archived_path  = $archivedPath
+        saved          = $true
+        exit_code      = 0
+        refused_reason = $null
     }
 }
 

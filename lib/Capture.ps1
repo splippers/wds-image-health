@@ -256,6 +256,11 @@ function Get-WdsOfflineRegistryInfo {
         dotnet_framework_version = $null
         powershell_version       = $null
     }
+    # Booleans only: identity values themselves are never stored in a snapshot.
+    $cloneIdentity = [ordered]@{
+        wsus_client_id_present  = $false
+        wsus_policy_configured  = $false
+    }
 
     if ($SoftwareKey) {
         $cv = 'Microsoft\Windows NT\CurrentVersion'
@@ -284,9 +289,18 @@ function Get-WdsOfflineRegistryInfo {
         $pending.cbs_reboot_pending = Test-WdsRegistryKey -RootName $SoftwareKey -SubKey 'Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
         $pending.cbs_packages_pending = Test-WdsRegistryKey -RootName $SoftwareKey -SubKey 'Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending'
         $pending.windows_update_reboot = Test-WdsRegistryKey -RootName $SoftwareKey -SubKey 'Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+        $susClientId = Get-WdsRegistryValue -RootName $SoftwareKey -SubKey 'Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name 'SusClientId'
+        $cloneIdentity.wsus_client_id_present = (-not [string]::IsNullOrWhiteSpace([string]$susClientId))
+        $useWuServer = ConvertTo-WdsIntOrNull (Get-WdsRegistryValue -RootName $SoftwareKey -SubKey 'Policies\Microsoft\Windows\WindowsUpdate\AU' -Name 'UseWUServer')
+        $wuServer = Get-WdsRegistryValue -RootName $SoftwareKey -SubKey 'Policies\Microsoft\Windows\WindowsUpdate' -Name 'WUServer'
+        $cloneIdentity.wsus_policy_configured = (($useWuServer -eq 1) -or (-not [string]::IsNullOrWhiteSpace([string]$wuServer)))
     }
     if ($SystemKey) {
-        $pendingFileRename = Get-WdsRegistryValue -RootName $SystemKey -SubKey 'Control\Session Manager' -Name 'PendingFileRenameOperations'
+        # Offline SYSTEM hives have ControlSet001, not the live 'Control' link.
+        $pendingFileRename = Get-WdsRegistryValue -RootName $SystemKey -SubKey 'ControlSet001\Control\Session Manager' -Name 'PendingFileRenameOperations'
+        if ($null -eq $pendingFileRename) {
+            $pendingFileRename = Get-WdsRegistryValue -RootName $SystemKey -SubKey 'Control\Session Manager' -Name 'PendingFileRenameOperations'
+        }
         if ($null -ne $pendingFileRename) {
             if ($pendingFileRename -is [array]) { $pending.pending_file_rename = ($pendingFileRename.Count -gt 0) }
             else { $pending.pending_file_rename = (-not [string]::IsNullOrWhiteSpace([string]$pendingFileRename)) }
@@ -308,6 +322,7 @@ function Get-WdsOfflineRegistryInfo {
         sysprep        = $sysprep
         pending_reboot = $pending
         reg_components = $regComponents
+        clone_identity = $cloneIdentity
     }
 }
 
@@ -348,6 +363,21 @@ function Get-WdsHighestVersionDirectory {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
     return $null
+}
+
+function Get-WdsUserProfileSummary {
+    # Count only (no profile names stored): leftover build profiles are cloned
+    # to every machine and can carry caches, credentials and personal data.
+    param([Parameter(Mandatory = $true)][string]$MountedPath)
+    $usersRoot = Join-Path $MountedPath 'Users'
+    $excluded = @('public', 'default', 'default user', 'all users', 'defaultuser0')
+    $count = 0
+    if (Test-Path -LiteralPath $usersRoot -PathType Container) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $usersRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+            if ($excluded -notcontains $dir.Name.ToLowerInvariant()) { $count++ }
+        }
+    }
+    return [ordered]@{ count = $count }
 }
 
 function Get-WdsTreeStats {
@@ -545,10 +575,51 @@ function Get-WdsKeyComponents {
     return $result
 }
 
+function ConvertTo-WdsBytesFromSizeText {
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $match = [regex]::Match($Text, '([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|bytes?|B)\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $match.Success) { return $null }
+    $value = [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    $multiplier = switch ($match.Groups[2].Value.ToUpperInvariant()) {
+        'TB' { [math]::Pow(1024, 4) }
+        'GB' { [math]::Pow(1024, 3) }
+        'MB' { [math]::Pow(1024, 2) }
+        'KB' { 1024 }
+        default { 1 }
+    }
+    return [long][math]::Round($value * $multiplier)
+}
+
+function ConvertFrom-WdsComponentStoreAnalysis {
+    # Parses 'dism /Cleanup-Image /AnalyzeComponentStore' output (/English).
+    param([AllowNull()][string]$Text)
+    $result = [ordered]@{
+        actual_size_bytes               = $null
+        shared_with_windows_bytes       = $null
+        backups_disabled_features_bytes = $null
+        cache_temporary_bytes           = $null
+        date_last_cleanup               = $null
+        reclaimable_packages            = $null
+        cleanup_recommended             = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $result }
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match '(?i)Actual Size of Component Store\s*:\s*(.+)$') { $result.actual_size_bytes = ConvertTo-WdsBytesFromSizeText $Matches[1] }
+        elseif ($line -match '(?i)Shared with Windows\s*:\s*(.+)$') { $result.shared_with_windows_bytes = ConvertTo-WdsBytesFromSizeText $Matches[1] }
+        elseif ($line -match '(?i)Backups and Disabled Features\s*:\s*(.+)$') { $result.backups_disabled_features_bytes = ConvertTo-WdsBytesFromSizeText $Matches[1] }
+        elseif ($line -match '(?i)Cache and Temporary Data\s*:\s*(.+)$') { $result.cache_temporary_bytes = ConvertTo-WdsBytesFromSizeText $Matches[1] }
+        elseif ($line -match '(?i)Date of Last Cleanup\s*:\s*(.+)$') { $result.date_last_cleanup = $Matches[1].Trim() }
+        elseif ($line -match '(?i)Number of Reclaimable Packages\s*:\s*([0-9]+)') { $result.reclaimable_packages = [int]$Matches[1] }
+        elseif ($line -match '(?i)Component Store Cleanup Recommended\s*:\s*(Yes|No)') { $result.cleanup_recommended = ($Matches[1] -ieq 'Yes') }
+    }
+    return $result
+}
+
 function Invoke-WdsDismCleanupCheck {
     param(
         [string]$MountedPath,
-        [Parameter(Mandatory = $true)][ValidateSet('CheckHealth', 'ScanHealth')][string]$Mode,
+        [Parameter(Mandatory = $true)][ValidateSet('CheckHealth', 'ScanHealth', 'AnalyzeComponentStore')][string]$Mode,
         [switch]$Online
     )
     if (-not $Online -and [string]::IsNullOrWhiteSpace($MountedPath)) {
@@ -570,12 +641,21 @@ function Invoke-WdsDismCleanupCheck {
     }
     $detail = ($detailLines -join ' | ')
     if ($detail.Length -gt 600) { $detail = $detail.Substring(0, 600) }
-    return [ordered]@{
+    $result = [ordered]@{
         mode      = $Mode.ToLowerInvariant()
         status    = $status
         exit_code = $exitCode
         detail    = $detail
     }
+    if ($Mode -eq 'AnalyzeComponentStore') {
+        $analysis = ConvertFrom-WdsComponentStoreAnalysis -Text $text
+        foreach ($key in @($analysis.Keys)) { $result[$key] = $analysis[$key] }
+        if ($null -ne $analysis.cleanup_recommended) {
+            $result.status = if ($analysis.cleanup_recommended) { 'CleanupRecommended' } else { 'Healthy' }
+            $result.detail = "Reclaimable packages: $($analysis.reclaimable_packages); cache/temporary: $(Format-WdsBytes -Bytes $analysis.cache_temporary_bytes); backups/disabled features: $(Format-WdsBytes -Bytes $analysis.backups_disabled_features_bytes); last cleanup: $($analysis.date_last_cleanup)"
+        }
+    }
+    return $result
 }
 
 function Get-WdsMountedInspection {
@@ -637,6 +717,7 @@ function Get-WdsMountedInspection {
             sysprep        = [ordered]@{ generalization_state = $null; cleanup_state = $null; reseal_state = $null }
             pending_reboot = [ordered]@{ cbs_reboot_pending = $false; cbs_packages_pending = $false; windows_update_reboot = $false; pending_file_rename = $false; any = $false }
             reg_components = [ordered]@{ dotnet_framework_release = $null; dotnet_framework_version = $null; powershell_version = $null }
+            clone_identity = [ordered]@{ wsus_client_id_present = $false; wsus_policy_configured = $false }
         }
         if ($softwareKey -or $systemKey) {
             try {
@@ -659,12 +740,15 @@ function Get-WdsMountedInspection {
         }
 
         # ---- Component store health (DISM; CheckHealth by default, ScanHealth with -Deep) ----
-        $componentStore = [ordered]@{ check_health = $null; scan_health = $null }
+        $componentStore = [ordered]@{ check_health = $null; scan_health = $null; analysis = $null }
         try {
             $componentStore.check_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode CheckHealth -Online:$Online
             if ($Deep) {
                 $componentStore.scan_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode ScanHealth -Online:$Online
             }
+            # Reclaimable packages / cache size decide whether the image is as lean
+            # as it can be before capture, so analyse even without -Deep.
+            $componentStore.analysis = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode AnalyzeComponentStore -Online:$Online
         } catch {
             [void]$errors.Add([ordered]@{ section = 'component_store'; message = [string]$_.Exception.Message })
         }
@@ -869,11 +953,20 @@ function Get-WdsMountedInspection {
                     'Program Files (x86)'       = 'Program Files (x86)'
                     'ProgramData'               = 'ProgramData'
                     'Users'                     = 'Users'
+                    'Windows\SoftwareDistribution\Download' = 'Windows\SoftwareDistribution\Download'
+                    'Windows\SoftwareDistribution\DeliveryOptimization' = 'Windows\SoftwareDistribution\DeliveryOptimization'
+                    'Windows\Minidump'          = 'Windows\Minidump'
+                    'Windows\servicing\LCU'    = 'Windows\servicing\LCU'
+                    'Windows.old'               = 'Windows.old'
+                    'ProgramData\Microsoft\Windows Defender\Scans\History' = 'ProgramData\Microsoft\Windows Defender\Scans\History'
+                    'ProgramData\Microsoft\Windows Defender\Quarantine' = 'ProgramData\Microsoft\Windows Defender\Quarantine'
+                    'ProgramData\Package Cache' = 'ProgramData\Package Cache'
                 }
                 foreach ($key in $directoryMap.Keys) {
                     $path = Join-Path $MountedPath $directoryMap[$key]
                     $footprint.directories[$key] = Get-WdsTreeStats -Root $path
                 }
+                $footprint.user_profiles = Get-WdsUserProfileSummary -MountedPath $MountedPath
             } catch {
                 [void]$errors.Add([ordered]@{ section = 'footprint'; message = [string]$_.Exception.Message })
             }
@@ -1058,12 +1151,52 @@ function Get-WdsSnapshotChecks {
     $pendingUpdates = @((Get-WdsList $Snapshot.updates.items) | Where-Object { [string](Get-WdsField $_ 'state') -match '(?i)pending|partially' })
     if ($pendingUpdates.Count -gt 0) {
         [void]$checks.Add((New-WdsCheck -Id 'updates.pending_state' -Severity 'warn' -Title 'Update packages have pending or partial states' -Detail ("Packages: {0}" -f ((@($pendingUpdates | ForEach-Object { Get-WdsField $_ 'name' }) | Select-Object -First 5) -join ', '))))
+    } else {
+        [void]$checks.Add((New-WdsCheck -Id 'updates.pending_state' -Severity 'pass' -Title 'No update packages in pending or partial states' -Detail 'Servicing looks settled; this does not prove no newer updates are offered by Windows Update/WSUS.'))
+    }
+
+    # Component-store efficiency: reclaimable packages and cache are cloned to
+    # every deployed machine if they are not cleaned before capture.
+    $analysis = Get-WdsField $Snapshot 'component_store.analysis'
+    if ($null -ne $analysis) {
+        $cleanupRecommended = Get-WdsField $analysis 'cleanup_recommended'
+        $cacheBytes = Get-WdsField $analysis 'cache_temporary_bytes'
+        $cacheLimit = [double]$Policy.thresholds.componentStoreCacheWarnBytes
+        if ($cleanupRecommended -eq $true) {
+            [void]$checks.Add((New-WdsCheck -Id 'component_store.cleanup_recommended' -Severity 'warn' -Title 'DISM recommends component store cleanup before capture' -Detail ("Reclaimable packages: {0}; cache/temporary: {1}; backups/disabled features: {2}; last cleanup: {3}. Run DISM /Cleanup-Image /StartComponentCleanup (add /ResetBase only if you accept losing update uninstall) and re-check." -f (Get-WdsField $analysis 'reclaimable_packages'), (Format-WdsBytes -Bytes $cacheBytes), (Format-WdsBytes -Bytes (Get-WdsField $analysis 'backups_disabled_features_bytes')), (Get-WdsField $analysis 'date_last_cleanup'))))
+        } elseif ($null -ne $cacheBytes -and [double]$cacheBytes -gt $cacheLimit) {
+            [void]$checks.Add((New-WdsCheck -Id 'component_store.cleanup_recommended' -Severity 'warn' -Title 'Component store cache/temporary data is large' -Detail ("{0} vs policy limit {1}. Consider DISM /Cleanup-Image /StartComponentCleanup before capture." -f (Format-WdsBytes -Bytes $cacheBytes), (Format-WdsBytes -Bytes $cacheLimit))))
+        } elseif ($cleanupRecommended -eq $false) {
+            [void]$checks.Add((New-WdsCheck -Id 'component_store.cleanup_recommended' -Severity 'pass' -Title 'DISM does not recommend component store cleanup' -Detail ("Reclaimable packages: {0}; cache/temporary: {1}; last cleanup: {2}" -f (Get-WdsField $analysis 'reclaimable_packages'), (Format-WdsBytes -Bytes $cacheBytes), (Get-WdsField $analysis 'date_last_cleanup'))))
+        }
+    }
+
+    # Clone identity: a WSUS client ID baked into the image makes every clone
+    # present as the same WSUS client. Sysprep /generalize does not reset it.
+    if ([bool](Get-WdsField $Snapshot 'readiness.clone_identity.wsus_client_id_present' $false)) {
+        [void]$checks.Add((New-WdsCheck -Id 'readiness.wsus_client_id' -Severity 'warn' -Title 'WSUS client ID is present and would be cloned' -Detail 'Delete SusClientId and SusClientIdValidation under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate (and stop wuauserv) before capture, so each clone registers as its own WSUS client.'))
     }
 
     # Footprint checks
     if (-not $Snapshot.footprint.scanned) {
-        [void]$checks.Add((New-WdsCheck -Id 'footprint.temp_directory' -Severity 'info' -Title 'Footprint scan skipped' -Detail ''))
+        [void]$checks.Add((New-WdsCheck -Id 'footprint.temp_directory' -Severity 'info' -Title 'Footprint scan skipped' -Detail 'Cache and profile sizes were not checked.'))
     } else {
+        $cacheResult = Get-WdsCacheDirectoryBreaches -Snapshot $Snapshot -Policy $Policy
+        foreach ($breach in @($cacheResult.breaches)) {
+            [void]$checks.Add((New-WdsCheck -Id 'footprint.cache_directory' -Severity 'warn' -Title ("Dumpable cache/setup leftovers over policy limit: {0}" -f $breach.directory) -Detail ("{0} vs limit {1}. Clear before capture if this is cache or setup leftovers; every byte is cloned to every deployed machine." -f (Format-WdsBytes -Bytes $breach.bytes), (Format-WdsBytes -Bytes $breach.limit_bytes))))
+        }
+        if (@($cacheResult.breaches).Count -eq 0 -and $cacheResult.checked -gt 0) {
+            [void]$checks.Add((New-WdsCheck -Id 'footprint.cache_directory' -Severity 'pass' -Title 'Dumpable caches are within policy limits' -Detail ("{0} cache/setup directories checked." -f $cacheResult.checked)))
+        }
+        $profileCount = Get-WdsField $Snapshot 'footprint.user_profiles.count'
+        if ($null -ne $profileCount) {
+            $profileLimit = [double]$Policy.thresholds.userProfileCountWarn
+            if ([double]$profileCount -gt $profileLimit) {
+                [void]$checks.Add((New-WdsCheck -Id 'footprint.user_profiles' -Severity 'warn' -Title 'More user profiles than expected in a golden image' -Detail ("{0} non-default profiles vs policy limit {1}. Leftover build profiles are cloned to every machine and can carry caches and credentials; remove profiles that are not part of the image design." -f $profileCount, $profileLimit)))
+            } else {
+                [void]$checks.Add((New-WdsCheck -Id 'footprint.user_profiles' -Severity 'pass' -Title 'User profile count is within the policy limit' -Detail ("{0} non-default profiles (limit {1})." -f $profileCount, $profileLimit)))
+            }
+        }
         $tempBytes = Get-WdsField $Snapshot 'footprint.directories.Windows\Temp.bytes'
         $tempLimit = [double]$Policy.thresholds.tempDirectoryWarnBytes
         if ($null -ne $tempBytes -and [double]$tempBytes -gt $tempLimit) {
@@ -1311,6 +1444,7 @@ function Get-WdsImageHealthSnapshot {
         pending_reboot   = $inspection.registry.pending_reboot
         unattend         = $inspection.unattend
         setup_complete   = $inspection.setup_complete
+        clone_identity   = $inspection.registry.clone_identity
     }
 
     $snapshot = [ordered]@{

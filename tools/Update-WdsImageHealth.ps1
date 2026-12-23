@@ -1,13 +1,14 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Sync the WDS Image Health code tree from the latest GitHub main commit.
+Sync the WDS Image Health code tree from GitHub (main branch or latest release).
 
 .DESCRIPTION
-Downloads the GitHub archive for the current commit on the configured branch, copies the code
-tree over the target directory without deleting unrelated files, optionally runs the offline test
-suite, and records the synced commit in .synced-commit. The health store is never inside the code
-tree by default and is not touched by this script.
+Downloads the GitHub archive for the resolved commit, runs the offline test suite against the
+downloaded tree BEFORE syncing (a failing download leaves the existing tree untouched), copies the
+code tree over the target directory without deleting unrelated files, and records the synced commit
+in .synced-commit. The health store is never inside the code tree by default and is not touched by
+this script.
 
 .PARAMETER TargetPath
 Code directory to update. Defaults to the parent directory of this script.
@@ -16,16 +17,22 @@ Code directory to update. Defaults to the parent directory of this script.
 GitHub repository in owner/name form. Defaults to splippers/wds-image-health.
 
 .PARAMETER Branch
-Branch to resolve. Defaults to main.
+Branch to resolve on the Main channel. Defaults to main.
+
+.PARAMETER Channel
+Main (default) syncs the latest commit on -Branch. Release syncs the commit behind the
+latest published GitHub release tag instead, so a VM only receives tagged, released code.
+Use Release once a first release exists; Main remains the default for back-compatibility.
 
 .PARAMETER SkipTests
-Skip running tests\Invoke-WdsImageHealthTests.ps1 after syncing.
+Skip running tests\Invoke-WdsImageHealthTests.ps1 against the downloaded tree before syncing.
 #>
 [CmdletBinding()]
 param(
     [string]$TargetPath = (Split-Path -Parent $PSScriptRoot),
     [string]$Repository = 'splippers/wds-image-health',
     [string]$Branch = 'main',
+    [ValidateSet('Main', 'Release')][string]$Channel = 'Main',
     [switch]$SkipTests
 )
 
@@ -54,7 +61,20 @@ try {
         'User-Agent' = 'wds-image-health-updater'
         'Accept'     = 'application/vnd.github+json'
     }
-    $commitUri = "https://api.github.com/repos/$Repository/commits/$Branch"
+    $ref = $Branch
+    if ($Channel -eq 'Release') {
+        $releaseUri = "https://api.github.com/repos/$Repository/releases/latest"
+        try {
+            $releaseInfo = Invoke-RestMethod -Uri $releaseUri -Headers $headers -ErrorAction Stop
+        } catch {
+            throw "No published GitHub release found for $Repository (or the release lookup failed: $($_.Exception.Message)). Publish a release first, or use -Channel Main."
+        }
+        $ref = [string]$releaseInfo.tag_name
+        if ([string]::IsNullOrWhiteSpace($ref) -or $ref -notmatch '^[A-Za-z0-9_./-]+$') {
+            throw "GitHub returned an invalid release tag '$ref' for $Repository."
+        }
+    }
+    $commitUri = "https://api.github.com/repos/$Repository/commits/$ref"
     $commitInfo = Invoke-RestMethod -Uri $commitUri -Headers $headers -ErrorAction Stop
     $sha = [string]$commitInfo.sha
     if ($sha -notmatch '^[0-9a-fA-F]{40}$') {
@@ -64,7 +84,7 @@ try {
 
     Write-Host ''
     Write-Host 'WDS image health update' -ForegroundColor Cyan
-    Write-Host ("  Repository : {0} ({1})" -f $Repository, $Branch)
+    Write-Host ("  Repository : {0} ({1}: {2})" -f $Repository, $Channel, $ref)
     Write-Host ("  Commit     : {0}" -f $sha)
     Write-Host ("  Target     : {0}" -f $target)
 
@@ -83,6 +103,17 @@ try {
     foreach ($required in @('WdsImageHealth.psm1', 'lib\Workflow.ps1', 'tests\Invoke-WdsImageHealthTests.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $source $required) -PathType Leaf)) {
             throw "Downloaded archive is missing required file '$required'."
+        }
+    }
+
+    if (-not $SkipTests) {
+        Write-Host ''
+        Write-Host 'Running test suite against the downloaded tree (before syncing)...'
+        $downloadedTestScript = Join-Path $source 'tests\Invoke-WdsImageHealthTests.ps1'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $downloadedTestScript
+        $downloadedTestExit = $LASTEXITCODE
+        if ($downloadedTestExit -ne 0) {
+            throw "Test suite failed with exit code $downloadedTestExit for commit $sha. Nothing was synced; the existing tree at $target is untouched."
         }
     }
 
@@ -120,20 +151,9 @@ try {
         Write-Host '             Replace update.cmd with update.cmd.new after this command exits.' -ForegroundColor Yellow
     }
 
-    if (-not $SkipTests) {
-        Write-Host ''
-        Write-Host 'Running test suite...'
-        $testScript = Join-Path $target 'tests\Invoke-WdsImageHealthTests.ps1'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testScript
-        $testExit = $LASTEXITCODE
-        if ($testExit -ne 0) {
-            throw "Test suite failed with exit code $testExit. Files were synced from commit $sha, but validation did not pass."
-        }
-    }
-
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $markerPath = Join-Path $target '.synced-commit'
-    Set-Content -LiteralPath $markerPath -Value ("{0} {1}" -f $sha, $Branch), $stamp -Encoding ASCII
+    Set-Content -LiteralPath $markerPath -Value ("{0} {1} ({2})" -f $sha, $ref, $Channel), $stamp -Encoding ASCII
 
     $version = ''
     try {
@@ -144,7 +164,7 @@ try {
 
     Write-Host ''
     Write-Host 'WDS image health is up to date.' -ForegroundColor Green
-    Write-Host ("  Commit  : {0} ({1})" -f $sha, $Branch)
+    Write-Host ("  Commit  : {0} ({1}: {2})" -f $sha, $Channel, $ref)
     if ($version) { Write-Host ("  Version : {0}" -f $version) }
     Write-Host ("  Marker  : {0}" -f $markerPath)
     Write-Host 'Start a new PowerShell/Command Prompt session before running the updated scripts.'
