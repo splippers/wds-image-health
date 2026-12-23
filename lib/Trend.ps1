@@ -88,6 +88,8 @@ function Get-WdsImageHealthTrend {
                 full_build       = $fullBuild
                 architecture     = Get-WdsField $snap 'windows.architecture'
                 image_state      = Get-WdsField $snap 'windows.image_state'
+                mounted_from     = Get-WdsField $snap 'source.mounted_from'
+                computer_name    = Get-WdsField $snap 'source.computer_name'
                 deep_scan_status = Get-WdsField $snap 'component_store.scan_health.status'
                 collection_errors = @(Get-WdsList (Get-WdsField $snap 'collection.errors')).Count
                 wim_sha256       = Get-WdsField $snap 'source.wim_sha256'

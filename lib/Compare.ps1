@@ -260,19 +260,20 @@ function Compare-WdsCorePair {
     # ---------------- Readiness ----------------
     $refState = [string](Get-WdsField $Reference 'windows.image_state' '')
     $curState = [string](Get-WdsField $Current 'windows.image_state' '')
-    $expectedStates = @($Policy.expectedImageStates)
+    $refExpectedStates = @(Get-WdsExpectedImageStates -Policy $Policy -Snapshot $Reference)
+    $curExpectedStates = @(Get-WdsExpectedImageStates -Policy $Policy -Snapshot $Current)
     if ([string]::IsNullOrWhiteSpace($curState)) {
         if ($refState) {
-            New-WdsFinding -Findings $findings -Id 'readiness.image_state_missing' -Category 'Readiness' -Severity 'warn' -Title 'Image setup state is missing in current snapshot' -Detail "Reference ImageState was $refState, but the current offline registry did not yield ImageState." -Reference $refState -CurrentValue $null
+            New-WdsFinding -Findings $findings -Id 'readiness.image_state_missing' -Category 'Readiness' -Severity 'warn' -Title 'Image setup state is missing in current snapshot' -Detail "Reference ImageState was $refState, but the current registry did not yield ImageState." -Reference $refState -CurrentValue $null
         }
     } else {
-        $curExpected = $expectedStates -contains $curState
-        $refExpected = ($refState -and ($expectedStates -contains $refState))
+        $curExpected = $curExpectedStates -contains $curState
+        $refExpected = ($refState -and ($refExpectedStates -contains $refState))
         if (-not $curExpected) {
             $severity = if ($refExpected) { 'fail' } else { 'warn' }
-            New-WdsFinding -Findings $findings -Id 'readiness.image_state_unexpected' -Category 'Readiness' -Severity $severity -Title 'Image setup state is not an expected generalized state' -Detail "Current ImageState is $curState; expected one of: $($expectedStates -join ', '). Reference was $refState." -Reference $refState -CurrentValue $curState
+            New-WdsFinding -Findings $findings -Id 'readiness.image_state_unexpected' -Category 'Readiness' -Severity $severity -Title 'Image setup state is not an expected state' -Detail "Current ImageState is $curState; expected one of: $($curExpectedStates -join ', '). Reference was $refState." -Reference $refState -CurrentValue $curState
         } elseif ($refState -and $refState -ne $curState) {
-            New-WdsFinding -Findings $findings -Id 'readiness.image_state_changed' -Category 'Readiness' -Severity 'info' -Title 'Image setup state changed between expected generalized states' -Detail "ImageState changed from $refState to $curState." -Reference $refState -CurrentValue $curState
+            New-WdsFinding -Findings $findings -Id 'readiness.image_state_changed' -Category 'Readiness' -Severity 'info' -Title 'Image setup state changed between expected setup states' -Detail "ImageState changed from $refState to $curState." -Reference $refState -CurrentValue $curState
         }
     }
 
@@ -903,6 +904,7 @@ function Compare-WdsImageHealthSnapshot {
         source                 = $Policy.source
         thresholds             = $Policy.thresholds
         expectedImageStates    = @($Policy.expectedImageStates)
+        expectedOnlineImageStates = @(Get-WdsList (Get-WdsField $Policy 'expectedOnlineImageStates'))
         protectedServices      = @($Policy.protectedServices)
         protectedFeatures      = @($Policy.protectedFeatures)
         ignoredProvisionedApps = @($Policy.ignoredProvisionedApps)

@@ -1,11 +1,13 @@
 <#
 .SYNOPSIS
-Capture a read-only health snapshot of a Windows image without comparing it to a baseline.
+Capture a read-only health snapshot of a WDS Windows image or a live Windows VM without
+comparing it to a baseline.
 
 .DESCRIPTION
-Useful for ad-hoc inspection or for collecting a snapshot file that can later be passed to
-Compare-WdsImageHealth.ps1. To track releases against a baseline, use New-WdsImageBaseline.ps1
-once and Test-WdsImageRelease.ps1 for every release.
+Useful for ad-hoc inspection (WIM, mounted image, or -Online live VM) or for collecting a snapshot
+file that can later be passed to Compare-WdsImageHealth.ps1. Use -Online on the VM to check prep
+steps directly before image capture. To track releases against a baseline, use
+New-WdsImageBaseline.ps1 once and Test-WdsImageRelease.ps1 for every prep check or release.
 
 .PARAMETER WimPath
 Path to the WIM file. The image is mounted read-only during capture.
@@ -18,6 +20,10 @@ Image name inside the WIM. Overrides -ImageIndex when supplied.
 
 .PARAMETER MountedPath
 Root directory of an already-mounted Windows image.
+
+.PARAMETER Online
+Inspect the currently running Windows VM directly with no WIM mount. Use this for pre-capture prep
+checks or for collecting a live snapshot to compare later. Requires elevated PowerShell on Windows.
 
 .PARAMETER Label
 Human-readable label stored in the snapshot.
@@ -48,6 +54,9 @@ Optional policy JSON.
 
 .EXAMPLE
 .\Get-WdsImageHealthSnapshot.ps1 -WimPath D:\Images\Win11-24H2.wim -ImageIndex 1 -Label 'ad-hoc-check' -Deep
+
+.EXAMPLE
+.\Get-WdsImageHealthSnapshot.ps1 -Online -Label 'prep-check-before-capture' -StorePath C:\WdsImageHealth -Deep
 #>
 [CmdletBinding(DefaultParameterSetName = 'Wim')]
 param(
@@ -63,6 +72,9 @@ param(
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')]
     [string]$MountedPath,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'Online')]
+    [switch]$Online,
 
     [string]$Label,
     [string]$StorePath = '.\WdsImageHealth',
@@ -92,6 +104,8 @@ try {
         $capture['WimPath'] = $WimPath
         $capture['ImageIndex'] = $ImageIndex
         if ($ImageName) { $capture['ImageName'] = $ImageName }
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Online') {
+        $capture['Online'] = $true
     } else {
         $capture['MountedPath'] = $MountedPath
     }
@@ -114,6 +128,9 @@ try {
     Write-Host 'WDS image health snapshot saved' -ForegroundColor Cyan
     Write-Host ("  Snapshot : {0} ({1})" -f $snapshot.snapshot_id, $snapshot.label)
     Write-Host ("  Captured : {0}" -f $snapshot.captured_utc)
+    if ($snapshot.source.mounted_from -eq 'online') {
+        Write-Host ("  Source   : online ({0}, {1})" -f $snapshot.source.computer_name, $snapshot.source.system_drive)
+    }
     Write-Host ("  Health   : {0} - {1} fail, {2} warn, {3} info" -f $summary.overall.ToUpperInvariant(), $summary.counts.fail, $summary.counts.warn, $summary.counts.info)
     Write-Host ("  File     : {0}" -f $savedPath)
     Write-Host ''

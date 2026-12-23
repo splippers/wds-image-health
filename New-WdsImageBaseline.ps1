@@ -3,12 +3,13 @@
 Capture the baseline health snapshot of a WDS Windows image.
 
 .DESCRIPTION
-Mounts a WIM read-only (or inspects an already-mounted image), collects OS, readiness, servicing,
-driver, app, service and footprint health data, and saves the result as baseline.json in the
-health store. Run this once, then use Test-WdsImageRelease.ps1 for each new release.
+Mounts a WIM read-only, inspects an already-mounted image, or inspects the running Windows VM
+directly with -Online. Collects OS, readiness, servicing, driver, app, service and footprint health
+data and saves the result as baseline.json in the health store. Run this once, then use
+Test-WdsImageRelease.ps1 for each pre-capture VM check or new image release.
 
-The source image is never modified. A baseline capture takes several minutes; -Deep adds a full
-component-store ScanHealth pass.
+The source image and online system are never modified. A baseline capture takes several minutes;
+-Deep adds a full component-store ScanHealth pass.
 
 .PARAMETER WimPath
 Path to install.wim (or another WIM). The image is mounted read-only during capture.
@@ -22,6 +23,10 @@ Image name inside the WIM. Overrides -ImageIndex when supplied.
 .PARAMETER MountedPath
 Root directory of an already-mounted Windows image. WIM metadata and file hash are not available
 in this mode.
+
+.PARAMETER Online
+Inspect the currently running Windows system directly (no WIM mount). Use this on the VM after
+prep steps and before image capture. Requires an elevated PowerShell session on Windows.
 
 .PARAMETER Label
 Human-readable label stored in the snapshot.
@@ -54,6 +59,9 @@ Replace an existing baseline. The old baseline.json is copied to archive\ first.
 .\New-WdsImageBaseline.ps1 -WimPath D:\Images\Win11-24H2-Baseline.wim -ImageIndex 1 -Label '2026.11-baseline' -Deep
 
 .EXAMPLE
+.\New-WdsImageBaseline.ps1 -Online -Label 'prep-baseline' -StorePath C:\WdsImageHealth -Deep
+
+.EXAMPLE
 .\New-WdsImageBaseline.ps1 -WimPath D:\Images\Win11-24H2-2027.01.wim -ImageIndex 1 -Label '2027.01-baseline' -Deep -Force
 #>
 [CmdletBinding(DefaultParameterSetName = 'Wim')]
@@ -70,6 +78,9 @@ param(
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')]
     [string]$MountedPath,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'Online')]
+    [switch]$Online,
 
     [string]$Label = 'baseline',
     [string]$StorePath = '.\WdsImageHealth',
@@ -95,8 +106,12 @@ try {
     Write-Host ("  Captured   : {0}" -f $snapshot.captured_utc)
     $identity = @($snapshot.windows.product_name, $snapshot.windows.display_version, $snapshot.windows.full_build, $snapshot.windows.architecture) | Where-Object { $_ }
     Write-Host ("  Windows    : {0}" -f ($identity -join ' '))
-    Write-Host ("  Image      : {0} (index {1})" -f $snapshot.source.image_name, $snapshot.source.image_index)
-    Write-Host ("  WIM SHA256 : {0}" -f $(if ($snapshot.source.wim_sha256) { $snapshot.source.wim_sha256 } else { 'skipped/unavailable' }))
+    if ($snapshot.source.mounted_from -eq 'online') {
+        Write-Host ("  Source     : online ({0}, {1})" -f $snapshot.source.computer_name, $snapshot.source.system_drive)
+    } else {
+        Write-Host ("  Image      : {0} (index {1})" -f $snapshot.source.image_name, $snapshot.source.image_index)
+        Write-Host ("  WIM SHA256 : {0}" -f $(if ($snapshot.source.wim_sha256) { $snapshot.source.wim_sha256 } else { 'skipped/unavailable' }))
+    }
     Write-Host ("  Health     : {0} - {1} fail, {2} warn, {3} info" -f $summary.overall.ToUpperInvariant(), $summary.counts.fail, $summary.counts.warn, $summary.counts.info)
     Write-Host ("  Baseline   : {0}" -f $result.baseline_path)
     if ($result.archived_path) { Write-Host ("  Archived   : {0}" -f $result.archived_path) }

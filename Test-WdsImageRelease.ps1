@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-Capture a release image, compare it to the baseline and previous release, and write health reports.
+Capture a release snapshot, compare it to the baseline and previous release, and write health reports.
 
 .DESCRIPTION
-Captures a read-only snapshot of the supplied WIM, stores it under snapshots\, compares it with
-baseline.json and with the most recent previous snapshot, and writes Markdown, HTML and JSON
-reports under reports\.
+Captures a read-only snapshot of the supplied WIM, a mounted image, or the running VM with -Online.
+Use -Online directly on a prepared VM to check that prep steps are complete before image capture.
+The snapshot is stored under snapshots\, compared with baseline.json and with the most recent
+previous snapshot, and written as Markdown, HTML and JSON reports under reports\.
 
 Exit codes:
   0  no fail-level findings (warnings are allowed unless -FailOnWarning is used)
@@ -23,6 +24,11 @@ Image name inside the WIM. Overrides -ImageIndex when supplied.
 
 .PARAMETER MountedPath
 Root directory of an already-mounted Windows image.
+
+.PARAMETER Online
+Inspect the currently running Windows VM directly with no WIM mount. Use this to verify that all
+prep steps are complete on the live VM before sysprep/image capture. Requires elevated PowerShell
+on Windows.
 
 .PARAMETER Label
 Release label, for example '2026.12'. Defaults to release-<UTC timestamp>.
@@ -56,6 +62,9 @@ Treat warnings as a gate failure (exit code 2).
 
 .EXAMPLE
 .\Test-WdsImageRelease.ps1 -WimPath D:\Images\Win11-24H2-2027.01.wim -Label '2027.01' -Deep -FailOnWarning
+
+.EXAMPLE
+.\Test-WdsImageRelease.ps1 -Online -Label 'vm01-precapture' -StorePath C:\WdsImageHealth -Deep -FailOnWarning
 #>
 [CmdletBinding(DefaultParameterSetName = 'Wim')]
 param(
@@ -71,6 +80,9 @@ param(
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')]
     [string]$MountedPath,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'Online')]
+    [switch]$Online,
 
     [string]$Label,
     [string]$StorePath = '.\WdsImageHealth',
@@ -94,6 +106,9 @@ try {
     Write-Host ''
     Write-Host 'WDS image health release check' -ForegroundColor Cyan
     Write-Host ("  Release        : {0} ({1})" -f $current.label, $current.snapshot_id)
+    if ($current.mounted_from -eq 'online') {
+        Write-Host ("  Source         : online ({0})" -f $current.computer_name)
+    }
     Write-Host ("  Baseline       : {0} ({1})" -f $comparison.baseline.label, $comparison.baseline.snapshot_id)
     if ($comparison.previous) {
         Write-Host ("  Previous       : {0} ({1})" -f $comparison.previous.label, $comparison.previous.snapshot_id)

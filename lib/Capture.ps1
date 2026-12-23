@@ -1,4 +1,4 @@
-# Read-only offline capture of a Windows image. Nothing here writes to the mounted image.
+# Read-only capture/inspection of a Windows image or live system. Nothing here modifies the source.
 
 function Get-WdsFileSha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -32,6 +32,44 @@ function Format-WdsIsoDate {
     if ($null -eq $Value) { return $null }
     if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
     return [string]$Value
+}
+
+function ConvertTo-WdsOnlineArchitecture {
+    param([AllowNull()][string]$Architecture)
+    if ([string]::IsNullOrWhiteSpace($Architecture)) { return $null }
+    $value = $Architecture.Trim()
+    switch -Regex ($value) {
+        '^(?i:AMD64|x64)$' { return 'x64' }
+        '^(?i:ARM64)$' { return 'arm64' }
+        '^(?i:x86)$' { return 'x86' }
+        '^(?i:IA64)$' { return 'ia64' }
+        default { return $value }
+    }
+}
+
+function Get-WdsOnlineDriveInfo {
+    param([AllowNull()][string]$SystemDrive)
+    $result = [ordered]@{
+        system_drive = $null
+        total_bytes  = $null
+        free_bytes   = $null
+        used_bytes   = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($SystemDrive)) { return $result }
+    $driveText = $SystemDrive.Trim().TrimEnd('\')
+    $result.system_drive = $driveText
+    try {
+        $letter = $driveText.TrimEnd(':')
+        $info = New-Object System.IO.DriveInfo -ArgumentList $letter
+        if ($info.IsReady) {
+            $result.total_bytes = [long]$info.TotalSize
+            $result.free_bytes = [long]$info.AvailableFreeSpace
+            $result.used_bytes = [long]($info.TotalSize - $info.AvailableFreeSpace)
+        }
+    } catch {
+        # Drive statistics are optional metadata.
+    }
+    return $result
 }
 
 function Get-WdsRegistryValue {
@@ -509,10 +547,17 @@ function Get-WdsKeyComponents {
 
 function Invoke-WdsDismCleanupCheck {
     param(
-        [Parameter(Mandatory = $true)][string]$MountedPath,
-        [Parameter(Mandatory = $true)][ValidateSet('CheckHealth', 'ScanHealth')][string]$Mode
+        [string]$MountedPath,
+        [Parameter(Mandatory = $true)][ValidateSet('CheckHealth', 'ScanHealth')][string]$Mode,
+        [switch]$Online
     )
-    $lines = @(& dism.exe /English "/Image:$MountedPath" /Cleanup-Image "/$Mode" 2>&1 | ForEach-Object { $_.ToString() })
+    if (-not $Online -and [string]::IsNullOrWhiteSpace($MountedPath)) {
+        throw 'MountedPath is required for offline component store checks.'
+    }
+    $dismArgs = @('/English')
+    if ($Online) { $dismArgs += '/Online' } else { $dismArgs += "/Image:$MountedPath" }
+    $dismArgs += @('/Cleanup-Image', "/$Mode")
+    $lines = @(& dism.exe @dismArgs 2>&1 | ForEach-Object { $_.ToString() })
     $exitCode = $LASTEXITCODE
     $text = ($lines -join "`n")
     $status = 'Unknown'
@@ -537,6 +582,7 @@ function Get-WdsMountedInspection {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$MountedPath,
+        [switch]$Online,
         [switch]$Deep,
         [switch]$IncludeInboxDrivers,
         [switch]$SkipFootprintScan,
@@ -545,6 +591,11 @@ function Get-WdsMountedInspection {
 
     $errors = New-Object System.Collections.ArrayList
     $result = [ordered]@{}
+    try {
+        Import-Module Dism -ErrorAction Stop
+    } catch {
+        [void]$errors.Add([ordered]@{ section = 'dism_module'; message = [string]$_.Exception.Message })
+    }
     $runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
     $hiveDir = Join-Path ([System.IO.Path]::GetTempPath()) ("WDSImageHealthHives_" + $runId)
     $loadedKeys = New-Object System.Collections.ArrayList
@@ -552,22 +603,28 @@ function Get-WdsMountedInspection {
     $systemKey = $null
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # ---- Offline registry hives (copied to temp so the image mount stays strictly read-only) ----
+    # ---- Registry hives: live HKLM read-only for online mode, or copied offline hives for images ----
     try {
-        if (-not (Test-Path -LiteralPath $hiveDir)) { New-Item -ItemType Directory -Path $hiveDir -Force | Out-Null }
-        $configDir = Join-Path $MountedPath 'Windows\System32\config'
-        foreach ($hiveName in @('SOFTWARE', 'SYSTEM')) {
-            try {
-                $source = Join-Path $configDir $hiveName
-                if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Registry hive not found: $source" }
-                $copyPath = Join-Path $hiveDir $hiveName
-                Copy-Item -LiteralPath $source -Destination $copyPath -Force -ErrorAction Stop
-                $keyName = "WDSImageHealth_${runId}_$hiveName"
-                Mount-WdsOfflineHive -FilePath $copyPath -KeyName $keyName
-                [void]$loadedKeys.Add($keyName)
-                if ($hiveName -eq 'SOFTWARE') { $softwareKey = $keyName } else { $systemKey = $keyName }
-            } catch {
-                [void]$errors.Add([ordered]@{ section = "registry_$($hiveName.ToLowerInvariant())"; message = [string]$_.Exception.Message })
+        if ($Online) {
+            # Read the running system's registry directly; never copy locked live hives.
+            $softwareKey = 'SOFTWARE'
+            $systemKey = 'SYSTEM'
+        } else {
+            if (-not (Test-Path -LiteralPath $hiveDir)) { New-Item -ItemType Directory -Path $hiveDir -Force | Out-Null }
+            $configDir = Join-Path $MountedPath 'Windows\System32\config'
+            foreach ($hiveName in @('SOFTWARE', 'SYSTEM')) {
+                try {
+                    $source = Join-Path $configDir $hiveName
+                    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Registry hive not found: $source" }
+                    $copyPath = Join-Path $hiveDir $hiveName
+                    Copy-Item -LiteralPath $source -Destination $copyPath -Force -ErrorAction Stop
+                    $keyName = "WDSImageHealth_${runId}_$hiveName"
+                    Mount-WdsOfflineHive -FilePath $copyPath -KeyName $keyName
+                    [void]$loadedKeys.Add($keyName)
+                    if ($hiveName -eq 'SOFTWARE') { $softwareKey = $keyName } else { $systemKey = $keyName }
+                } catch {
+                    [void]$errors.Add([ordered]@{ section = "registry_$($hiveName.ToLowerInvariant())"; message = [string]$_.Exception.Message })
+                }
             }
         }
     } catch {
@@ -604,9 +661,9 @@ function Get-WdsMountedInspection {
         # ---- Component store health (DISM; CheckHealth by default, ScanHealth with -Deep) ----
         $componentStore = [ordered]@{ check_health = $null; scan_health = $null }
         try {
-            $componentStore.check_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode CheckHealth
+            $componentStore.check_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode CheckHealth -Online:$Online
             if ($Deep) {
-                $componentStore.scan_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode ScanHealth
+                $componentStore.scan_health = Invoke-WdsDismCleanupCheck -MountedPath $MountedPath -Mode ScanHealth -Online:$Online
             }
         } catch {
             [void]$errors.Add([ordered]@{ section = 'component_store'; message = [string]$_.Exception.Message })
@@ -619,7 +676,9 @@ function Get-WdsMountedInspection {
             $pkgItems = New-Object System.Collections.ArrayList
             $updateItems = New-Object System.Collections.ArrayList
             $byState = [ordered]@{}
-            foreach ($pkg in @(Get-WindowsPackage -Path $MountedPath -ErrorAction Stop)) {
+            $pkgParams = @{ ErrorAction = 'Stop' }
+            if ($Online) { $pkgParams['Online'] = $true } else { $pkgParams['Path'] = $MountedPath }
+            foreach ($pkg in @(Get-WindowsPackage @pkgParams)) {
                 if ($null -eq $pkg) { continue }
                 $name = [string](Get-WdsObjectProperty -Object $pkg -Name 'PackageName')
                 if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -658,7 +717,9 @@ function Get-WdsMountedInspection {
         $features = $null
         try {
             $featureItems = New-Object System.Collections.ArrayList
-            foreach ($feature in @(Get-WindowsOptionalFeature -Path $MountedPath -ErrorAction Stop)) {
+            $featureParams = @{ ErrorAction = 'Stop' }
+            if ($Online) { $featureParams['Online'] = $true } else { $featureParams['Path'] = $MountedPath }
+            foreach ($feature in @(Get-WindowsOptionalFeature @featureParams)) {
                 if ($null -eq $feature) { continue }
                 $name = [string](Get-WdsObjectProperty -Object $feature -Name 'FeatureName')
                 if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -680,7 +741,9 @@ function Get-WdsMountedInspection {
         $capabilities = $null
         try {
             $capItems = New-Object System.Collections.ArrayList
-            foreach ($cap in @(Get-WindowsCapability -Path $MountedPath -ErrorAction Stop)) {
+            $capParams = @{ ErrorAction = 'Stop' }
+            if ($Online) { $capParams['Online'] = $true } else { $capParams['Path'] = $MountedPath }
+            foreach ($cap in @(Get-WindowsCapability @capParams)) {
                 if ($null -eq $cap) { continue }
                 $name = [string](Get-WdsObjectProperty -Object $cap -Name 'Name')
                 if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -701,7 +764,8 @@ function Get-WdsMountedInspection {
         # ---- Drivers (third-party injected drivers by default; inbox drivers with -IncludeInboxDrivers) ----
         $drivers = $null
         try {
-            $driverParams = @{ Path = $MountedPath; ErrorAction = 'Stop' }
+            $driverParams = @{ ErrorAction = 'Stop' }
+            if ($Online) { $driverParams['Online'] = $true } else { $driverParams['Path'] = $MountedPath }
             if ($IncludeInboxDrivers) { $driverParams['All'] = $true }
             $driverItems = New-Object System.Collections.ArrayList
             foreach ($driver in @(Get-WindowsDriver @driverParams)) {
@@ -739,7 +803,9 @@ function Get-WdsMountedInspection {
         $provisionedApps = $null
         try {
             $appItems = New-Object System.Collections.ArrayList
-            foreach ($app in @(Get-AppxProvisionedPackage -Path $MountedPath -ErrorAction Stop)) {
+            $appParams = @{ ErrorAction = 'Stop' }
+            if ($Online) { $appParams['Online'] = $true } else { $appParams['Path'] = $MountedPath }
+            foreach ($app in @(Get-AppxProvisionedPackage @appParams)) {
                 if ($null -eq $app) { continue }
                 $displayName = [string](Get-WdsObjectProperty -Object $app -Name 'DisplayName')
                 $packageName = [string](Get-WdsObjectProperty -Object $app -Name 'PackageName')
@@ -904,7 +970,8 @@ function Get-WdsSnapshotChecks {
     )
     $checks = New-Object System.Collections.ArrayList
     $w = $Snapshot.windows
-    $expectedStates = @(Get-WdsList $Policy.expectedImageStates)
+    $isOnlineSnapshot = ([string](Get-WdsField $Snapshot 'source.mounted_from' '') -eq 'online')
+    $expectedStates = @(Get-WdsExpectedImageStates -Policy $Policy -Snapshot $Snapshot)
 
     # Component store
     $checkHealth = $Snapshot.component_store.check_health
@@ -931,11 +998,14 @@ function Get-WdsSnapshotChecks {
     # Sysprep / setup state
     $imageState = [string](Get-WdsField $w 'image_state' '')
     if ([string]::IsNullOrWhiteSpace($imageState)) {
-        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'warn' -Title 'Image setup state could not be read' -Detail 'ImageState is missing from the offline registry or the SOFTWARE hive was not readable.'))
+        $detail = if ($isOnlineSnapshot) { 'ImageState is missing from the live registry.' } else { 'ImageState is missing from the offline registry or the SOFTWARE hive was not readable.' }
+        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'warn' -Title 'Image setup state could not be read' -Detail $detail))
     } elseif ($expectedStates -contains $imageState) {
-        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'pass' -Title 'Image is in an expected generalized state' -Detail "ImageState = $imageState"))
+        $title = if ($isOnlineSnapshot) { 'Online system is in an expected setup state' } else { 'Image is in an expected generalized state' }
+        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'pass' -Title $title -Detail "ImageState = $imageState"))
     } else {
-        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'warn' -Title 'Image is not in an expected generalized state' -Detail "ImageState = $imageState; expected one of: $($expectedStates -join ', ')"))
+        $title = if ($isOnlineSnapshot) { 'Online system is not in an expected setup state' } else { 'Image is not in an expected generalized state' }
+        [void]$checks.Add((New-WdsCheck -Id 'readiness.sysprep' -Severity 'warn' -Title $title -Detail "ImageState = $imageState; expected one of: $($expectedStates -join ', ')"))
     }
 
     # Pending reboot
@@ -1018,7 +1088,7 @@ function Get-WdsSnapshotChecks {
 function Get-WdsImageHealthSnapshot {
     <#
     .SYNOPSIS
-    Mounts a WIM read-only (or inspects an already-mounted image) and returns a health snapshot object.
+    Captures a read-only health snapshot of a WIM, a mounted image, or the running online Windows system.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Wim')]
     param(
@@ -1034,6 +1104,9 @@ function Get-WdsImageHealthSnapshot {
 
         [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')]
         [string]$MountedPath,
+
+        [Parameter(Mandatory = $true, ParameterSetName = 'Online')]
+        [switch]$Online,
 
         [string]$Label,
 
@@ -1057,9 +1130,10 @@ function Get-WdsImageHealthSnapshot {
         throw 'Image capture requires Windows with the DISM PowerShell module. Comparison and trend reports can run anywhere.'
     }
     if (-not (Test-WdsIsAdministrator)) {
-        throw 'Administrator rights are required to mount a WIM and load offline registry hives. Re-run PowerShell as Administrator.'
+        throw 'Administrator rights are required to mount a WIM, load offline registry hives, or inspect the online system with DISM. Re-run PowerShell as Administrator.'
     }
     $policy = Get-WdsImageHealthPolicy -PolicyPath $PolicyPath
+    $isOnline = ($PSCmdlet.ParameterSetName -eq 'Online')
 
     $started = Get-Date
     $startedUtc = $started.ToUniversalTime()
@@ -1077,6 +1151,8 @@ function Get-WdsImageHealthSnapshot {
     $scratchOwned = $false
     $mountedHere = $false
     $inspection = $null
+    $onlineDrive = $null
+    $onlineArchitecture = $null
 
     if ($PSCmdlet.ParameterSetName -eq 'Wim') {
         if (-not (Test-Path -LiteralPath $WimPath -PathType Leaf)) { throw "WIM file not found: $WimPath" }
@@ -1144,6 +1220,19 @@ function Get-WdsImageHealthSnapshot {
         if ($dismountError) {
             throw "The snapshot was inspected but dismounting '$mountDir' failed: $($dismountError.Exception.Message). Run 'Get-WindowsImage -Mounted' and dismount it with 'Dismount-WindowsImage -Path ... -Discard'."
         }
+    } elseif ($isOnline) {
+        $systemDrive = $env:SystemDrive
+        if ([string]::IsNullOrWhiteSpace($systemDrive)) { $systemDrive = 'C:' }
+        $rootPath = $systemDrive.TrimEnd('\') + '\'
+        if (-not (Test-Path -LiteralPath (Join-Path $rootPath 'Windows\System32') -PathType Container)) {
+            throw "Online system root does not look like a Windows installation (missing Windows\System32): $rootPath"
+        }
+        $mountedPathFull = $rootPath
+        $onlineDrive = Get-WdsOnlineDriveInfo -SystemDrive $systemDrive
+        $archRaw = $env:PROCESSOR_ARCHITEW6432
+        if ([string]::IsNullOrWhiteSpace($archRaw)) { $archRaw = $env:PROCESSOR_ARCHITECTURE }
+        $onlineArchitecture = ConvertTo-WdsOnlineArchitecture -Architecture $archRaw
+        $inspection = Get-WdsMountedInspection -MountedPath $rootPath -Online -Deep:$Deep -IncludeInboxDrivers:$IncludeInboxDrivers -SkipFootprintScan:$SkipFootprintScan -Policy $policy
     } else {
         if (-not (Test-Path -LiteralPath $MountedPath -PathType Container)) { throw "Mounted image path not found: $MountedPath" }
         $mountedPathFull = Resolve-WdsFullPath -Path $MountedPath
@@ -1170,7 +1259,7 @@ function Get-WdsImageHealthSnapshot {
     if (-not $productName -and $wimInfo) { $productName = $wimInfo.product_name }
     $editionId = if ($regWindows.edition_id) { [string]$regWindows.edition_id } elseif ($wimInfo) { $wimInfo.edition_id } else { $null }
     $installationType = if ($regWindows.installation_type) { [string]$regWindows.installation_type } elseif ($wimInfo) { $wimInfo.installation_type } else { $null }
-    $architecture = if ($wimInfo) { $wimInfo.architecture } else { $null }
+    $architecture = if ($isOnline) { $onlineArchitecture } elseif ($wimInfo) { $wimInfo.architecture } else { $null }
     $systemRoot = if ($wimInfo -and $wimInfo.system_root) { $wimInfo.system_root } else { 'Windows' }
 
     $windows = [ordered]@{
@@ -1194,9 +1283,9 @@ function Get-WdsImageHealthSnapshot {
         wim_path             = $wimFull
         wim_file_name        = if ($wimFull) { [System.IO.Path]::GetFileName($wimFull) } else { $null }
         image_index          = if ($wimInfo) { $wimInfo.image_index } else { $null }
-        image_name           = if ($wimInfo) { $wimInfo.image_name } else { $null }
-        image_description    = if ($wimInfo) { $wimInfo.image_description } else { $null }
-        architecture         = if ($wimInfo) { $wimInfo.architecture } else { $null }
+        image_name           = if ($wimInfo) { $wimInfo.image_name } elseif ($isOnline) { 'Live online system' } else { $null }
+        image_description    = if ($wimInfo) { $wimInfo.image_description } elseif ($isOnline) { "Online inspection of $env:COMPUTERNAME" } else { $null }
+        architecture         = if ($wimInfo) { $wimInfo.architecture } elseif ($isOnline) { $onlineArchitecture } else { $null }
         wim_size_bytes       = if ($fileInfo) { [long]$fileInfo.Length } else { $null }
         wim_last_write_utc   = if ($fileInfo) { $fileInfo.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) } else { $null }
         wim_sha256           = $wimSha
@@ -1204,10 +1293,16 @@ function Get-WdsImageHealthSnapshot {
         image_size_bytes     = if ($wimInfo) { $wimInfo.image_size_bytes } else { $null }
         languages            = if ($wimInfo) { @($wimInfo.languages) } else { @() }
         default_language     = if ($wimInfo) { $wimInfo.default_language } else { $null }
-        mounted_from         = if ($PSCmdlet.ParameterSetName -eq 'Wim') { 'wim' } else { 'mounted_path' }
+        mounted_from         = if ($PSCmdlet.ParameterSetName -eq 'Wim') { 'wim' } elseif ($isOnline) { 'online' } else { 'mounted_path' }
         mounted_path         = $mountedPathFull
         mount_read_only      = if ($PSCmdlet.ParameterSetName -eq 'Wim') { $true } else { $null }
         mount_seconds        = $mountSeconds
+        online               = [bool]$isOnline
+        computer_name        = if ($isOnline) { $env:COMPUTERNAME } else { $null }
+        system_drive         = if ($isOnline -and $onlineDrive) { $onlineDrive.system_drive } else { $null }
+        system_drive_total_bytes = if ($isOnline -and $onlineDrive) { $onlineDrive.total_bytes } else { $null }
+        system_drive_free_bytes  = if ($isOnline -and $onlineDrive) { $onlineDrive.free_bytes } else { $null }
+        system_drive_used_bytes  = if ($isOnline -and $onlineDrive) { $onlineDrive.used_bytes } else { $null }
     }
 
     $readiness = [ordered]@{
@@ -1253,6 +1348,7 @@ function Get-WdsImageHealthSnapshot {
                 skip_hash              = [bool]$SkipHash
                 skip_footprint_scan    = [bool]$SkipFootprintScan
                 mount_path_supplied    = ($PSCmdlet.ParameterSetName -eq 'Mounted')
+                online                 = [bool]$isOnline
             }
             errors           = @($errors)
             duration_seconds = [math]::Round($totalTimer.Elapsed.TotalSeconds, 1)

@@ -111,6 +111,7 @@ try {
         Assert-True ($policy.protectedServices -contains 'WinDefend') 'Expected WinDefend to be protected by default.'
         Assert-True ($policy.protectedFeatures -contains 'BitLocker') 'Expected BitLocker to be protected by default.'
         Assert-True ($policy.protectedKeyComponents -contains 'windows_defender_engine') 'Expected Defender engine to be protected by default.'
+        Assert-True ($policy.expectedOnlineImageStates -contains 'IMAGE_STATE_COMPLETE') 'Expected IMAGE_STATE_COMPLETE to be accepted for online captures.'
     }
 
     Invoke-TestCase 'Policy: custom overlay, ignored apps, and validation errors' {
@@ -127,6 +128,7 @@ try {
             }
             ignoredProvisionedApps = @('Microsoft.WindowsTerminal')
             protectedServices = @('WinDefend')
+            expectedOnlineImageStates = @('IMAGE_STATE_COMPLETE')
         }
         Write-WdsJsonFile -Path $customPath -InputObject $custom
         $policy = Get-WdsImageHealthPolicy -PolicyPath $customPath
@@ -137,6 +139,8 @@ try {
         Assert-Equal 1 @($policy.ignoredProvisionedApps).Count
         Assert-Equal 1 @($policy.protectedServices).Count
         Assert-Equal 10 $policy.thresholds.imageGrowthWarnPercent
+        Assert-Equal 1 @($policy.expectedOnlineImageStates).Count
+        Assert-Equal 'IMAGE_STATE_COMPLETE' (@($policy.expectedOnlineImageStates)[0])
 
         $badSchema = Join-Path $tempRoot 'bad-schema.json'
         Write-WdsJsonFile -Path $badSchema -InputObject ([ordered]@{ schema = 'something-else/1' })
@@ -502,6 +506,87 @@ try {
         Assert-Equal 'baseline' $trend.snapshots[-1].status
     }
 
+    Invoke-TestCase 'Workflow: online baseline and release checks inspect live VM (mocked capture)' {
+        $onlineStore = Join-Path $tempRoot 'online-workflow-store'
+        & $module {
+            param($FixtureRoot)
+            $script:WdsTestFixtureRoot = $FixtureRoot
+            $script:WdsOnlineCaptureCount = 0
+            Set-Item -Path function:Get-WdsImageHealthSnapshot -Value {
+                param(
+                    [string]$WimPath,
+                    [int]$ImageIndex = 1,
+                    [string]$ImageName = $null,
+                    [string]$MountedPath = $null,
+                    [switch]$Online,
+                    [string]$Label = $null,
+                    [string]$Kind = 'snapshot',
+                    [switch]$Deep,
+                    [switch]$IncludeInboxDrivers,
+                    [switch]$SkipHash,
+                    [switch]$SkipFootprintScan,
+                    [string]$ScratchPath = $null,
+                    [string]$PolicyPath = $null
+                )
+                if (-not $Online) { throw 'Expected online capture for this test.' }
+                $map = @{
+                    'online-baseline' = @('baseline.json', 'WIH-20261222T090000Z-onl00001', '2026-12-22T09:00:00Z')
+                    'online-release'  = @('current-pass.json', 'WIH-20261222T100000Z-onl00002', '2026-12-22T10:00:00Z')
+                }
+                if (-not $Label -or -not $map.ContainsKey($Label)) { throw "Unexpected online capture label '$Label'." }
+                $entry = $map[$Label]
+                $snapshot = Read-WdsJsonFile -Path (Join-Path $script:WdsTestFixtureRoot $entry[0])
+                $snapshot.snapshot_id = $entry[1]
+                $snapshot.captured_utc = $entry[2]
+                $snapshot.kind = $Kind
+                $snapshot.label = $Label
+                $snapshot.source.mounted_from = 'online'
+                Add-Member -InputObject $snapshot.source -NotePropertyName online -NotePropertyValue $true -Force
+                Add-Member -InputObject $snapshot.source -NotePropertyName computer_name -NotePropertyValue 'TEST-VM01' -Force
+                Add-Member -InputObject $snapshot.source -NotePropertyName system_drive -NotePropertyValue 'C:' -Force
+                $snapshot.source.mounted_path = 'C:\'
+                $snapshot.source.mount_read_only = $null
+                $snapshot.source.mount_seconds = $null
+                $snapshot.source.image_name = 'Live online system'
+                $snapshot.source.image_description = 'Online inspection of TEST-VM01'
+                $snapshot.source.architecture = 'x64'
+                $snapshot.source.wim_path = $null
+                $snapshot.source.wim_file_name = $null
+                $snapshot.source.image_index = $null
+                $snapshot.source.wim_size_bytes = $null
+                $snapshot.source.wim_last_write_utc = $null
+                $snapshot.source.wim_sha256 = $null
+                $snapshot.source.image_size_bytes = $null
+                $snapshot.source.languages = @()
+                $snapshot.source.default_language = $null
+                $snapshot.windows.image_state = 'IMAGE_STATE_COMPLETE'
+                $script:WdsOnlineCaptureCount++
+                return $snapshot
+            }
+        } $fixtureDir
+
+        $baselineResult = Invoke-WdsImageBaseline -Online -Label 'online-baseline' -StorePath $onlineStore
+        Assert-Equal 'baseline' $baselineResult.action
+        Assert-Equal 'online' $baselineResult.snapshot.source.mounted_from
+        Assert-Equal 'TEST-VM01' $baselineResult.snapshot.source.computer_name
+        Assert-True ($baselineResult.snapshot.source.online -eq $true) 'Expected online flag in snapshot source.'
+        Assert-Equal 'C:' $baselineResult.snapshot.source.system_drive
+        Assert-Equal 1 (& $module { $script:WdsOnlineCaptureCount })
+        Assert-File $baselineResult.baseline_path
+
+        $releaseResult = Invoke-WdsImageReleaseCheck -Online -Label 'online-release' -StorePath $onlineStore
+        Assert-Equal 'release' $releaseResult.action
+        Assert-Equal 0 $releaseResult.exit_code
+        Assert-Equal 'pass' $releaseResult.comparison.summary.result
+        Assert-Equal 'online' $releaseResult.snapshot.source.mounted_from
+        Assert-Equal 'TEST-VM01' $releaseResult.snapshot.source.computer_name
+        Assert-Equal 2 (& $module { $script:WdsOnlineCaptureCount })
+        Assert-File $releaseResult.report.markdown_path
+        $releaseMd = Get-Content -LiteralPath $releaseResult.report.markdown_path -Raw
+        Assert-Match $releaseMd '\| Capture mode \| online \| online \|' 'Expected online capture mode in comparison report.'
+        Assert-Match $releaseMd '\| Computer \| TEST-VM01 \| TEST-VM01 \|' 'Expected computer name in comparison report.'
+    }
+
     Invoke-TestCase 'Helpers: UTC normalization, formatting, list handling, file hashing' {
         $dtUtc = [datetime]::SpecifyKind([datetime]'2026-12-10T10:00:00', [System.DateTimeKind]::Utc)
         Assert-Equal '2026-12-10T10:00:00Z' (ConvertTo-WdsUtcText $dtUtc)
@@ -525,6 +610,12 @@ try {
         Assert-Equal 'Automatic' (& $module { param($s) Get-WdsOfflineServiceStartMode -Start $s } 2)
         Assert-Equal 'Disabled' (& $module { param($s) Get-WdsOfflineServiceStartMode -Start $s } 4)
         Assert-Equal 'Unknown(9)' (& $module { param($s) Get-WdsOfflineServiceStartMode -Start $s } 9)
+        Assert-Equal 'x64' (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } 'AMD64')
+        Assert-Equal 'x64' (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } 'x64')
+        Assert-Equal 'arm64' (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } 'ARM64')
+        Assert-Equal 'x86' (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } 'x86')
+        Assert-Equal 'arm64' (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } 'arm64')
+        Assert-True ($null -eq (& $module { param($a) ConvertTo-WdsOnlineArchitecture -Architecture $a } '')) 'Expected empty architecture to stay null.'
     }
 
     Invoke-TestCase 'Capture helpers: footprint tree stats, version directory, metadata, checks' {
@@ -621,6 +712,13 @@ try {
         Assert-True ($checks.Count -ge 8) 'Expected snapshot checks to be produced.'
         Assert-True (@($checks | Where-Object { $_.severity -in @('fail', 'warn') }).Count -eq 0) 'Baseline fixture checks should be clean.'
         Assert-True (@($checks | Where-Object { $_.id -eq 'readiness.unattend' -and $_.severity -eq 'pass' }).Count -eq 1) 'Expected unattend check pass.'
+        $onlineBaseline = Read-WdsJsonFile -Path (Join-Path $fixtureDir 'baseline.json')
+        $onlineBaseline.source.mounted_from = 'online'
+        Add-Member -InputObject $onlineBaseline.source -NotePropertyName online -NotePropertyValue $true -Force
+        Add-Member -InputObject $onlineBaseline.source -NotePropertyName computer_name -NotePropertyValue 'TEST-VM01' -Force
+        $onlineBaseline.windows.image_state = 'IMAGE_STATE_COMPLETE'
+        $onlineChecks = @(& $module { param($s, $p) Get-WdsSnapshotChecks -Snapshot $s -Policy $p } $onlineBaseline $policy)
+        Assert-True (@($onlineChecks | Where-Object { $_.id -eq 'readiness.sysprep' -and $_.severity -eq 'pass' }).Count -eq 1) 'Expected online IMAGE_STATE_COMPLETE to pass online readiness check.'
         $failSnapshot = Read-WdsImageHealthSnapshot -Path (Join-Path $fixtureDir 'current-fail.json')
         $failChecks = @(& $module { param($s, $p) Get-WdsSnapshotChecks -Snapshot $s -Policy $p } $failSnapshot $policy)
         Assert-True (@($failChecks | Where-Object { $_.severity -eq 'fail' }).Count -ge 1) 'Expected fail checks for current-fail fixture.'

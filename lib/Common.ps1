@@ -168,6 +168,7 @@ function Get-WdsDefaultPolicy {
             }
         }
         expectedImageStates      = @('IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE')
+        expectedOnlineImageStates = @('IMAGE_STATE_COMPLETE', 'IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT', 'IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE', 'IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT')
         protectedServices        = @('WinDefend', 'MpsSvc', 'BFE', 'EventLog', 'CryptSvc', 'TrustedInstaller', 'wuauserv', 'RpcSs', 'DcomLaunch')
         protectedFeatures        = @('BitLocker', 'Windows-Defender')
         ignoredProvisionedApps   = @()
@@ -236,7 +237,7 @@ function Get-WdsImageHealthPolicy {
             }
         }
 
-        foreach ($name in @('expectedImageStates', 'protectedServices', 'protectedFeatures', 'ignoredProvisionedApps', 'protectedKeyComponents')) {
+        foreach ($name in @('expectedImageStates', 'expectedOnlineImageStates', 'protectedServices', 'protectedFeatures', 'ignoredProvisionedApps', 'protectedKeyComponents')) {
             $value = Get-WdsObjectProperty -Object $raw -Name $name
             if ($null -ne $value) {
                 $items = @()
@@ -389,6 +390,19 @@ function Get-WdsResultFromFindings {
     return 'pass'
 }
 
+function Get-WdsExpectedImageStates {
+    param(
+        [AllowNull()]$Policy,
+        [AllowNull()]$Snapshot
+    )
+    $isOnline = ([string](Get-WdsField $Snapshot 'source.mounted_from' '') -eq 'online')
+    if ($isOnline) {
+        $onlineStates = Get-WdsField $Policy 'expectedOnlineImageStates'
+        if ($null -ne $onlineStates) { return @(Get-WdsList $onlineStates) }
+    }
+    return @(Get-WdsList (Get-WdsField $Policy 'expectedImageStates'))
+}
+
 function Get-WdsSnapshotReference {
     param([AllowNull()]$Snapshot)
     if ($null -eq $Snapshot) { return $null }
@@ -400,6 +414,8 @@ function Get-WdsSnapshotReference {
         label            = Get-WdsField $Snapshot 'label'
         kind             = Get-WdsField $Snapshot 'kind'
         captured_utc     = ConvertTo-WdsUtcText (Get-WdsField $Snapshot 'captured_utc') ''
+        mounted_from     = Get-WdsField $Snapshot 'source.mounted_from'
+        computer_name    = Get-WdsField $Snapshot 'source.computer_name'
         wim_file_name    = Get-WdsField $Snapshot 'source.wim_file_name'
         wim_path         = Get-WdsField $Snapshot 'source.wim_path'
         image_index      = Get-WdsField $Snapshot 'source.image_index'

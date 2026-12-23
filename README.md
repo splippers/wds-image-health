@@ -1,31 +1,37 @@
 # WDS Image Health
 
 Read-only health capture, release gating, comparison and trend reporting for WDS Windows 11
-images (`install.wim`).
+images (`install.wim`) and live pre-capture VMs.
 
 The workflow is:
 
-1. Capture a **baseline** once with `New-WdsImageBaseline.ps1`.
-2. For each new release, run `Test-WdsImageRelease.ps1` against the same health store. It captures a
-   snapshot and compares it with both `baseline.json` and the previous release.
-3. Periodically run `Get-WdsImageHealthTrend.ps1` to produce a chronological trend across all stored
+1. Capture a **baseline** once with `New-WdsImageBaseline.ps1` (from a WIM, a mounted image, or
+   directly from the running VM with `-Online`).
+2. Before image capture, run `Test-WdsImageRelease.ps1 -Online` directly on the prepared VM to
+   verify that every prep step matches the baseline (updates, drivers, apps, features, services,
+   readiness/answer files, pending reboot, component-store health and footprint).
+3. For each released WIM, run `Test-WdsImageRelease.ps1` against the same health store. It captures
+   a snapshot and compares it with both `baseline.json` and the previous release snapshot.
+4. Periodically run `Get-WdsImageHealthTrend.ps1` to produce a chronological trend across all stored
    snapshots.
-4. After a planned platform change, re-baseline with `-Force`. The old baseline is archived.
+5. After a planned platform change, re-baseline with `-Force`. The old baseline is archived.
 
 The source WIM is never modified: it is mounted with `Mount-WindowsImage -ReadOnly` and always
 dismounted with `-Discard`. Offline `SOFTWARE` and `SYSTEM` registry hives are copied to a temporary
-directory before being loaded, and temporary files are cleaned up afterwards.
+directory before being loaded, and temporary files are cleaned up afterwards. `-Online` mode never
+mounts anything and only reads the live system (registry, files and DISM `/Online` queries).
 
 ## Prerequisites
 
 - **Windows** with the **DISM PowerShell module** (`Import-Module Dism`), such as Windows 10/11 or
   Windows Server with the Windows ADK/DISM tools available.
-- An **elevated (Administrator) PowerShell** session. Mounting a WIM and loading offline registry
-  hives require administrator rights.
+- An **elevated (Administrator) PowerShell** session. Mounting a WIM, loading offline registry
+  hives and running DISM `/Online` health queries require administrator rights.
 - **Windows PowerShell 5.1+** or **PowerShell 7+**.
 - Enough free space for the read-only mount scratch directory, plus space for the health store
   (snapshots contain inventory JSON; WIM files are not copied into the store).
-- For WIM capture, a **WIM** file (not an ESD). Use `Get-WindowsImage -ImagePath <wim>` to list image
+- One capture source: a **WIM** file (not an ESD), an already **mounted image**, or `-Online` to
+  inspect the current VM. For WIM capture, use `Get-WindowsImage -ImagePath <wim>` to list image
   indexes and names; pass the desired index with `-ImageIndex` or the exact name with `-ImageName`.
 
 Capture itself requires Windows. Reading, comparing and trending previously saved snapshot JSON can
@@ -76,6 +82,24 @@ Ad-hoc snapshot without comparing:
     -OutputPath D:\Temp\Win11-investigation.json
 ```
 
+Pre-capture check directly on the prepared VM (no WIM yet):
+
+```powershell
+# On a known-good reference VM after all prep steps, capture the desired live baseline.
+.\New-WdsImageBaseline.ps1 -Online -Label 'prep-baseline' -StorePath C:\WdsImageHealth -Deep
+
+# Copy the health store (or at least baseline.json) to the target VM, then before sysprep/capture:
+.\Test-WdsImageRelease.ps1 -Online -Label 'vm01-precapture' -StorePath C:\WdsImageHealth -Deep -FailOnWarning
+
+# Or inspect the live VM without comparing to a baseline:
+.\Get-WdsImageHealthSnapshot.ps1 -Online -Label 'vm01-prep-check' -StorePath C:\WdsImageHealth -Deep
+```
+
+`-Online` captures the same OS, readiness, package/update, feature, capability, driver, provisioned
+app, service, key component, component-store and footprint data from the running system. Use a
+baseline that represents the desired prepared state (for example from a golden/reference VM), so
+the release check reports missing or unexpected prep changes. The live system is never modified.
+
 Compare two saved snapshots (and optionally a previous release):
 
 ```powershell
@@ -114,13 +138,14 @@ Used by `New-WdsImageBaseline.ps1`, `Get-WdsImageHealthSnapshot.ps1` and `Test-W
 
 | Parameter | Description |
 | --- | --- |
-| `-WimPath <path>` | WIM file to inspect. Required unless `-MountedPath` is used. Mounted read-only. |
+| `-WimPath <path>` | WIM file to inspect. Required unless `-MountedPath` or `-Online` is used. Mounted read-only. |
 | `-ImageIndex <int>` | Image index in the WIM. Defaults to `1`. |
 | `-ImageName <name>` | Image name in the WIM; overrides `-ImageIndex` when supplied. |
 | `-MountedPath <path>` | Root of an already-mounted Windows image. WIM metadata and WIM hash are unavailable in this mode. The path must contain `Windows\System32`. |
+| `-Online` | Inspect the running Windows VM directly without mounting a WIM. Requires elevated PowerShell on Windows. Ideal for checking VM prep before sysprep/image capture. No WIM metadata/hash is available; live `computer_name`, `system_drive` and drive size/free/used bytes are recorded in `source`. |
 | `-Label <text>` | Human-readable label stored in the snapshot and used in file names/reports. |
 | `-StorePath <dir>` | Health store directory. Defaults to `.\WdsImageHealth`. |
-| `-Deep` | Also runs `dism /Cleanup-Image /ScanHealth` on the mounted image. Slower; recommended for gating. |
+| `-Deep` | Also runs `dism /Cleanup-Image /ScanHealth` on the mounted image or online system. Slower; recommended for gating. |
 | `-IncludeInboxDrivers` | Include Microsoft inbox drivers in the driver inventory. By default only third-party/injected drivers are inventoried. |
 | `-SkipHash` | Skip SHA256 hashing of the WIM file (faster, but loses byte-identical detection). |
 | `-SkipFootprintScan` | Skip directory size/file/directory counting. Snapshot checks will note the skipped scan. |
@@ -144,9 +169,11 @@ Additional parameters:
 
 Each snapshot is stored as JSON (`wds-image-health/1`) and includes:
 
-- **Source/WIM metadata**: WIM path/name, image index, image name/description, architecture, WIM
-  size, uncompressed image size, languages, WIM last-write time, SHA256 (unless skipped), read-only
-  mount flag and capture timings.
+- **Source metadata**: for WIM capture, WIM path/name, image index, image name/description,
+  architecture, WIM size, uncompressed image size, languages, WIM last-write time, SHA256 (unless
+  skipped), read-only mount flag and capture timings. For `-Online`, the fields record
+  `mounted_from = "online"`, computer name, system drive and drive total/free/used bytes instead
+  of WIM metadata. `Capture mode` and `Computer` are shown in comparison reports.
 - **OS identity**: product name, edition ID, display version, build, UBR, full build, BuildLabEx,
   architecture, installation type and `ImageState`.
 - **Sysprep/readiness**: sysprep `GeneralizationState`/`CleanupState`/`ResealState` (SYSTEM hive
@@ -166,8 +193,8 @@ Each snapshot is stored as JSON (`wds-image-health/1`) and includes:
   version, date, boot-critical flag, inbox flag). Use `-IncludeInboxDrivers` to include inbox
   drivers.
 - **Provisioned AppX apps**: display name, package name, version, architecture, publisher ID.
-- **Offline services and drivers**: service name, start mode, type, delayed-auto flag, image path
-  and kind, read from the offline SYSTEM hive.
+- **Services and drivers**: service name, start mode, type, delayed-auto flag, image path
+  and kind, read from the offline SYSTEM hive (or live `HKLM\SYSTEM` with `-Online`).
 - **Key component versions**: Windows kernel, Windows PowerShell, .NET Framework release/version,
   installed .NET runtimes, Edge, WebView2 and Defender engine.
 - **Footprint**: bytes, files, directories and scan errors for `Windows`, `Windows\WinSxS`,
@@ -249,6 +276,12 @@ Default policy:
     }
   },
   "expectedImageStates": ["IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"],
+  "expectedOnlineImageStates": [
+    "IMAGE_STATE_COMPLETE",
+    "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT",
+    "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE",
+    "IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT"
+  ],
   "protectedServices": [
     "WinDefend", "MpsSvc", "BFE", "EventLog", "CryptSvc",
     "TrustedInstaller", "wuauserv", "RpcSs", "DcomLaunch"
@@ -260,7 +293,11 @@ Default policy:
 ```
 
 Validation rejects an unsupported `schema`, negative thresholds, and warn thresholds greater than
-their fail thresholds.
+their fail thresholds. `expectedImageStates` applies to offline WIM/mounted snapshots;
+`expectedOnlineImageStates` applies to `-Online` snapshots so a normal live prep VM (for example
+`IMAGE_STATE_COMPLETE` or audit mode `IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT`) is accepted while
+still flagging unexpected/undeployable setup states. Override either list in your policy file if
+your build workflow uses different states.
 
 ## Exit codes
 
@@ -313,10 +350,14 @@ When `-Force` re-baselines:
 
 ## WDS notes
 
-- Point the scripts at the WDS image file's `install.wim` (or a captured WIM from your build
-  pipeline), not at a live/other Windows drive. Use `Get-WindowsImage -ImagePath <wim>` to pick
-  the correct `-ImageIndex` or `-ImageName`; capturing the wrong index is reported as an
+- Use `-WimPath` for a deployed/captured WIM, `-MountedPath` for an already-mounted image, or
+  `-Online` to inspect the running VM directly. Use `Get-WindowsImage -ImagePath <wim>` to pick the
+  correct `-ImageIndex` or `-ImageName`; capturing the wrong index is reported as an
   architecture/edition/product failure on comparison.
+- `-Online` is intended for checking prep state on the VM **before** sysprep/image capture. The VM
+  must still be running and elevated. It queries DISM `/Online`, reads the live registry and scans
+  live directories; it does not mount or modify anything. If `Windows\Temp`/footprint scans are too
+  slow on a large live system, use `-SkipFootprintScan`.
 - Only one image is mounted at a time per capture, read-only, with automatic dismount/discard in a
   `finally` block. If a previous run left a mount behind, inspect with
   `Get-WindowsImage -Mounted` and dismount with `Dismount-WindowsImage -Path <path> -Discard`.
@@ -339,9 +380,9 @@ When `-Force` re-baselines:
 `tests\Invoke-WdsImageHealthTests.ps1` is an offline test suite with synthetic fixtures in
 `tests\fixtures\`: it checks script parsing, policy overlay/validation, comparison scenarios
 (pass/warn/fail/schema checks/custom policy), Markdown/HTML/JSON report generation and HTML escaping,
-trend reports and SVG charts, mocked baseline/release workflows including archive and exit gates,
-helper formatting/UTC normalization, and platform-neutral capture helpers (footprint stats,
-version directory selection, answer-file metadata, checks and key components).
+trend reports and SVG charts, mocked baseline/release workflows including online capture plumbing,
+archive and exit gates, helper formatting/UTC normalization, and platform-neutral capture helpers
+(footprint stats, version directory selection, answer-file metadata, checks and key components).
 
 ```powershell
 pwsh -NoProfile -File .\tests\Invoke-WdsImageHealthTests.ps1
@@ -350,8 +391,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-WdsImageH
 ```
 
 The suite can run on Linux/macOS with PowerShell 7 for offline comparison/report/trend tests. The
-actual WIM mount, DISM queries and offline registry hive loading require Windows with DISM and
-administrator rights and cannot be exercised by the offline suite.
+actual WIM mount, live `-Online` capture, DISM queries and registry access require Windows with DISM
+and administrator rights and cannot be exercised by the offline suite.
 
 ## License
 
@@ -364,7 +405,7 @@ wds-image-health\
     WdsImageHealth.psm1          Module loader and exports
     lib\
         Common.ps1               Policy loading, helpers, metrics, snapshot serialization
-        Capture.ps1              WIM mount, offline inspection, checks, snapshot capture
+        Capture.ps1              WIM/mounted/online inspection, checks, snapshot capture
         Compare.ps1              Comparison engine (vs baseline and previous release)
         Report.ps1               Comparison Markdown/HTML/JSON reports
         Trend.ps1                Trend builder, SVG charts, trend reports

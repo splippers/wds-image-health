@@ -145,6 +145,8 @@ function ConvertTo-WdsComparisonMarkdown {
         @('Captured (UTC)', 'captured_utc'),
         @('Snapshot ID', 'snapshot_id'),
         @('Kind', 'kind'),
+        @('Capture mode', 'mounted_from'),
+        @('Computer', 'computer_name'),
         @('WIM', 'wim_file_name'),
         @('Image index', 'image_index'),
         @('Image name', 'image_name'),
@@ -434,6 +436,7 @@ footer { font-size:12px; color:var(--muted); margin-top:14px; }
     [void]$mb.AppendLine('<th>Current</th></tr></thead><tbody>')
     $refRows = @(
         @('Label', 'label'), @('Captured (UTC)', 'captured_utc'), @('Snapshot ID', 'snapshot_id'), @('Kind', 'kind'),
+        @('Capture mode', 'mounted_from'), @('Computer', 'computer_name'),
         @('WIM', 'wim_file_name'), @('Image index', 'image_index'), @('Image name', 'image_name'), @('Windows', 'product_name'),
         @('Edition ID', 'edition_id'), @('Display version', 'display_version'), @('Build', 'full_build'), @('Architecture', 'architecture'),
         @('ImageState', 'image_state'), @('WIM SHA256', 'wim_sha256')

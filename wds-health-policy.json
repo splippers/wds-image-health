@@ -20,6 +20,12 @@
   "expectedImageStates": [
     "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"
   ],
+  "expectedOnlineImageStates": [
+    "IMAGE_STATE_COMPLETE",
+    "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT",
+    "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE",
+    "IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT"
+  ],
   "protectedServices": [
     "WinDefend",
     "MpsSvc",

@@ -19,6 +19,7 @@ function Invoke-WdsImageBaseline {
         [Parameter(ParameterSetName = 'Wim')][ValidateRange(1, 9999)][int]$ImageIndex = 1,
         [Parameter(ParameterSetName = 'Wim')][string]$ImageName,
         [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')][string]$MountedPath,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Online')][switch]$Online,
         [string]$Label = 'baseline',
         [string]$StorePath = '.\WdsImageHealth',
         [switch]$Deep,
@@ -49,6 +50,8 @@ function Invoke-WdsImageBaseline {
         $capture['WimPath'] = $WimPath
         $capture['ImageIndex'] = $ImageIndex
         if ($ImageName) { $capture['ImageName'] = $ImageName }
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Online') {
+        $capture['Online'] = $true
     } else {
         $capture['MountedPath'] = $MountedPath
     }
@@ -102,6 +105,7 @@ function Invoke-WdsImageReleaseCheck {
         [Parameter(ParameterSetName = 'Wim')][ValidateRange(1, 9999)][int]$ImageIndex = 1,
         [Parameter(ParameterSetName = 'Wim')][string]$ImageName,
         [Parameter(Mandatory = $true, ParameterSetName = 'Mounted')][string]$MountedPath,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Online')][switch]$Online,
         [string]$Label,
         [string]$StorePath = '.\WdsImageHealth',
         [switch]$Deep,
@@ -160,6 +164,8 @@ function Invoke-WdsImageReleaseCheck {
         $capture['WimPath'] = $WimPath
         $capture['ImageIndex'] = $ImageIndex
         if ($ImageName) { $capture['ImageName'] = $ImageName }
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Online') {
+        $capture['Online'] = $true
     } else {
         $capture['MountedPath'] = $MountedPath
     }
