@@ -47,9 +47,18 @@ After that first sync, use `update.cmd` for all future updates:
 C:\Windows\AD\wds-image-health\update.cmd
 ```
 
-`update.cmd` resolves the latest commit on `main`, downloads that exact commit from GitHub, copies
-the code tree without touching the health store, runs the test suite, and writes the synced commit
-to `.synced-commit`. The code sync also updates this `GUIDANCE.md`.
+`update.cmd` resolves the latest commit on `main`, shows its author, date and message, and asks you
+to type the first 8 characters of its SHA before it goes any further, because the downloaded code
+will run elevated on this VM. It then downloads that exact commit, runs the test suite on a staging
+copy, and only if the tests pass copies the code tree over (without touching the health store) and
+writes the synced commit to `.synced-commit`. A failing download therefore changes nothing.
+
+To install a commit you have already reviewed, pin it (this is also the way to run `update.cmd` from
+a script, together with `-Yes`):
+
+```bat
+update.cmd -Commit 0123456789abcdef0123456789abcdef01234567 -Yes
+``` The code sync also updates this `GUIDANCE.md`.
 
 Verify the sync:
 
@@ -59,7 +68,7 @@ Select-String 'C:\Windows\AD\wds-image-health\WdsImageHealth.psm1' -Pattern 'Mod
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\AD\wds-image-health\tests\Invoke-WdsImageHealthTests.ps1
 ```
 
-Expected at version `1.2.0`: `14/14` tests passing. If `update.cmd` reports that upstream
+Expected at version `1.2.0`: `15/15` tests passing. If `update.cmd` reports that upstream
 `update.cmd` itself changed, it writes `update.cmd.new`; replace `update.cmd` after the command
 finishes. Start a new Command Prompt/PowerShell session after updating the code.
 

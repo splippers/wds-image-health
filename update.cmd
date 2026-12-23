@@ -17,7 +17,7 @@ if errorlevel 1 (
   echo ERROR: Could not stage the update helper in "%TEMP%".
   exit /b 1
 )
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%TMP_PS%" -TargetPath "%ROOT%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%TMP_PS%" -TargetPath "%ROOT%" %*
 set "RC=%ERRORLEVEL%"
 del /q "%TMP_PS%" >nul 2>&1
 exit /b %RC%
