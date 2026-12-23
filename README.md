@@ -353,6 +353,10 @@ The suite can run on Linux/macOS with PowerShell 7 for offline comparison/report
 actual WIM mount, DISM queries and offline registry hive loading require Windows with DISM and
 administrator rights and cannot be exercised by the offline suite.
 
+## License
+
+MIT License. See [LICENSE](LICENSE).
+
 ## Project layout
 
 ```text
@@ -374,5 +378,6 @@ wds-image-health\
     tests\
         Invoke-WdsImageHealthTests.ps1
         fixtures\                Synthetic baseline/previous/pass/warn/fail snapshots
+    LICENSE
     README.md
 ```
